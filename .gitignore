@@ -59,6 +59,7 @@ data/
 
 # Development artifacts
 .gemini/
+.agent/
 .agents/
 todo.md
 

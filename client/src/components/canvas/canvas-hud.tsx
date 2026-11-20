@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState, type RefObject } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -79,10 +79,11 @@ function HudBtn({
   );
 }
 
-export function CanvasHud({
+export const CanvasHud = memo(function CanvasHud({
   courseId,
   courseTitle,
   zoom,
+  zoomLabelRef,
   canUndo,
   canRedo,
   drawerOpen,
@@ -112,6 +113,7 @@ export function CanvasHud({
   courseId: string;
   courseTitle: string;
   zoom: number;
+  zoomLabelRef?: RefObject<HTMLSpanElement | null> | undefined;
   canUndo: boolean;
   canRedo: boolean;
   drawerOpen: boolean;
@@ -147,9 +149,6 @@ export function CanvasHud({
       {/* Top-Left Context Bar */}
       <div
         data-canvas-ui="true"
-        onPointerDown={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-        onWheel={(e) => e.stopPropagation()}
         className="pointer-events-auto absolute left-2.5 top-2.5 z-20 flex max-w-[calc(100vw-11rem)] items-center gap-1 rounded-xl border border-border/70 bg-card/95 p-1 shadow-card backdrop-blur-sm sm:left-4 sm:top-4"
       >
         <Link
@@ -198,9 +197,6 @@ export function CanvasHud({
       {/* Top-Right History, Reset & Zoom Bar */}
       <div
         data-canvas-ui="true"
-        onPointerDown={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-        onWheel={(e) => e.stopPropagation()}
         className="pointer-events-auto absolute right-2.5 top-2.5 z-20 flex items-center gap-0.5 rounded-xl border border-border/70 bg-card/95 p-1 shadow-card backdrop-blur-sm sm:right-4 sm:top-4 sm:gap-1"
       >
         <HudBtn label="Undo" shortcut="Ctrl+Z" disabled={!canUndo} onClick={onUndo}>
@@ -231,9 +227,6 @@ export function CanvasHud({
             align="end"
             sideOffset={10}
             data-canvas-ui="true"
-            onPointerDown={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onWheel={(e) => e.stopPropagation()}
             className="w-64 space-y-3 rounded-xl border border-border/70 bg-popover p-3 shadow-workspace"
           >
             <div className="space-y-1.5">
@@ -330,7 +323,7 @@ export function CanvasHud({
             title="Reset to 100%"
             className="min-w-12 rounded-md px-1.5 py-1 font-mono text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
-            {Math.round(zoom * 100)}%
+            <span ref={zoomLabelRef}>{Math.round(zoom * 100)}%</span>
           </button>
           <HudBtn label="Zoom in" onClick={onZoomIn}>
             <Plus />
@@ -344,9 +337,6 @@ export function CanvasHud({
       {/* Bottom Floating Tool Dock */}
       <div
         data-canvas-ui="true"
-        onPointerDown={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-        onWheel={(e) => e.stopPropagation()}
         className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 flex-col items-center gap-2 sm:bottom-4"
       >
         {showInkOptions && (
@@ -477,4 +467,4 @@ export function CanvasHud({
       </div>
     </>
   );
-}
+});

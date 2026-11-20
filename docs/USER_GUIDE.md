@@ -20,7 +20,7 @@
 - **Add Course (`+ Add Course`):**
   - **Course folder:** Choose a local directory with the native OS folder picker (or browser folder fallback) to import modules, video durations, existing `.tutin/` vault assets, and folder thumbnails.
   - **YouTube:** Import a playlist or video stream URL with metadata lookup.
-  - **Google Drive & Direct link:** Save external course links with manual lesson/duration tracking.
+  - **Google Drive & External Course:** Save external course links with manual lesson/duration tracking (`HH:MM`).
 - **Course Card Menu (`...`):**
   - **Edit details:** Update title, instructor, spoken language, tags, custom cover artwork (or revert to generated vector art), and external link progress.
   - **Curriculum / Manage (`/manage/$courseId`):** Reorder or rename lessons/modules, upload `.srt`/`.vtt` subtitle files per video, or run a folder rescan.
@@ -48,7 +48,7 @@
 ### Whiteboard Canvas (`/canvas/$courseId`)
 - **2D Video Artboards & Chronological Links:** Player notes organize into per-lesson artboards (`M{m}L{l} · Title`) laid out in 2D (auto-wrapping long note-heavy lectures into 2–4 height-balanced columns) and linked chronologically by dashed `auto-chrono` arrows. Dragging a note outside detaches it (`Detached` badge + 1-click `Return`) while bridging remaining sibling links.
 - **Whiteboard Tools:**
-  - `V` Select, `H` / `Space+Drag` Pan, `Alt+Scroll` / `Alt+Middle-Drag` Zoom (`10%–300%`), `0` Fit entire board to view, `N` Canvas Note, `T` Text card, `A` Connect solid Bezier edges, `P` Pen / `M` Highlighter / `E` Eraser vector ink (`perfect-freehand`), `I` Image upload, `G` Custom Frame artboard.
+  - `V` Select, `H` / `Space+Drag` Pan, `Pinch` / `Alt+Scroll` / `Alt+Middle-Drag` Zoom (`10%–300%`), `0` Fit entire board to view, `N` Canvas Note, `T` Text card, `A` Connect solid Bezier edges, `P` Pen / `M` Highlighter / `E` Eraser vector ink (`perfect-freehand`), `I` Image upload, `G` Custom Frame artboard.
   - `Ctrl+C` / `Ctrl+V` Copy/Paste selected cards & artboards, `Alt+Drag` Duplicate items, right-click `Add to artboard` to group selected cards, `Ctrl+Z` / `Ctrl+Shift+Z` Undo/Redo, `Del` / `Backspace` dismiss or remove selection, `Esc` cancel edit or reset tool.
   - Drag a card's right edge, bottom edge, or bottom-right corner to resize freely, or **double-click** the right edge, bottom edge, or corner to shrink empty space and fit width, height, or both to its content cleanly.
   - Open the top-right **Arrange** menu (`LayoutGrid`) to switch **Artboards** (`Modules` | `Rows` | `Masonry`), **Cards** (`Columns` | `Grid` | `Single`), toggle **Color by module**, **Tidy layout** in place, or **Reset to lectures** (returns moved video notes back into their lesson artboards); click `{zoom}%` to reset to `100%` or `<Maximize />` (`0`) to frame the entire board; and use the right `Notes` drawer (`All`, `Detached`, `Off canvas`) to locate cards or restore dismissed Video Notes.

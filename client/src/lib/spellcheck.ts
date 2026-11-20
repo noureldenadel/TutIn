@@ -1,205 +1,43 @@
-import nspell, { type NSpellInstance } from "nspell";
-
 import {
   extractRangeClipboardPayload,
   sanitizeClipboardHtml,
 } from "@/components/notes/markdown/note-dom";
 import {
+  CUSTOM_DICTIONARY_CHANGED_EVENT,
+  addCustomDictionaryWord,
+  readCustomDictionary,
+} from "@/lib/app-settings";
+import {
   copyImageToClipboard,
   copyRichContentToClipboard,
   copyTextToClipboard,
 } from "@/lib/clipboard";
+import type { SpellcheckWorkerRequest, SpellcheckWorkerResponse } from "@/lib/spellcheck-worker";
 
-const CUSTOM_DICT_STORAGE_KEY = "tutin_custom_dictionary_v1";
-const AFF_URL = `${import.meta.env.BASE_URL}dictionaries/en/index.aff`;
-const DIC_URL = `${import.meta.env.BASE_URL}dictionaries/en/index.dic`;
+const WORDS_URL = `${import.meta.env.BASE_URL}dictionaries/en/words.tsv`;
+const BIGRAMS_URL = `${import.meta.env.BASE_URL}dictionaries/en/bigrams.tsv`;
 const MAX_SUGGESTIONS = 5;
+const MAX_CORRECT_CACHE_SIZE = 5000;
+const MAX_SUGGEST_CACHE_SIZE = 500;
 
-const WORD_CHAR_RE = /[A-Za-z0-9'’-]/;
-const ALPHA_RE = /[A-Za-z]/;
-const SKIP_WORD_RE = /^(?:https?:\/\/|www\.|[\w.-]+@[\w.-]+\.\w+$|0x[0-9a-f]+$|\d+[\d.,:-]*$)/i;
+export const EXCLUDED_SPELLCHECK_SELECTOR =
+  'code, pre, kbd, samp, var, [data-md-syntax], [data-md-url="true"], [data-note-image-block="true"], [data-md-hr-active="true"]';
 
-let spellInstance: NSpellInstance | null = null;
-let loadPromise: Promise<NSpellInstance | null> | null = null;
-let customWordSetCache: Set<string> | null = null;
-const sessionIgnoredWords = new Set<string>();
-const readyListeners = new Set<() => void>();
+const URL_OR_EMAIL_RE = /\b(?:https?:\/\/|www\.)\S+|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/gi;
+const WORD_TOKEN_RE = /[\p{Script=Latin}\p{M}0-9'’]+/gu;
+const LATIN_CHAR_RE = /\p{Script=Latin}/u;
+const CAMEL_CASE_RE = /[\p{Ll}][\p{Lu}]/u;
+const IDENTIFIER_CHAR_RE = /[\p{L}0-9_@/#]/u;
 
-export interface EditorContextHooks {
-  onBeforeMutate?: () => void;
-  onAfterPaste?: () => void;
-  onPasteImage?: (file: File) => Promise<void>;
-  onTryPasteVaultHtml?: (rawHtml: string) => Promise<boolean>;
-  onCutRange?: (range: Range) => void;
-}
-
-const editorHooksMap = new WeakMap<HTMLElement, EditorContextHooks>();
-
-export function registerEditorContextHooks(editorEl: HTMLElement, hooks: EditorContextHooks): void {
-  editorHooksMap.set(editorEl, hooks);
-}
-
-function loadCustomWords(): string[] {
-  try {
-    const raw = localStorage.getItem(CUSTOM_DICT_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((w): w is string => typeof w === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function persistCustomWords(words: string[]): void {
-  customWordSetCache = new Set(words.map((w) => w.toLowerCase()));
-  try {
-    localStorage.setItem(CUSTOM_DICT_STORAGE_KEY, JSON.stringify(words));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-function getCustomWordSet(): Set<string> {
-  if (!customWordSetCache) {
-    customWordSetCache = new Set(loadCustomWords().map((w) => w.toLowerCase()));
-  }
-  return customWordSetCache;
-}
-
-export function subscribeSpellCheckerReady(listener: () => void): () => void {
-  if (spellInstance) {
-    listener();
-    return () => {};
-  }
-  readyListeners.add(listener);
-  return () => {
-    readyListeners.delete(listener);
-  };
-}
-
-export async function preloadSpellChecker(): Promise<NSpellInstance | null> {
-  if (spellInstance) return spellInstance;
-  if (loadPromise) return loadPromise;
-
-  loadPromise = (async () => {
-    try {
-      const [affRes, dicRes] = await Promise.all([fetch(AFF_URL), fetch(DIC_URL)]);
-      if (!affRes.ok || !dicRes.ok) {
-        return null;
-      }
-      const [affText, dicText] = await Promise.all([affRes.text(), dicRes.text()]);
-      const instance = nspell(affText, dicText);
-      for (const word of loadCustomWords()) {
-        instance.add(word);
-      }
-      spellInstance = instance;
-      for (const listener of Array.from(readyListeners)) {
-        listener();
-      }
-      readyListeners.clear();
-      return instance;
-    } catch {
-      return null;
-    }
-  })();
-
-  return loadPromise;
-}
-
-function normalizeWord(raw: string): string {
-  return raw.replace(/’/g, "'").trim();
-}
-
-function isSkippableToken(word: string): boolean {
-  if (word.length <= 1) return true;
-  if (!ALPHA_RE.test(word)) return true;
-  if (/\d/.test(word)) return true;
-  if (SKIP_WORD_RE.test(word)) return true;
-  return false;
-}
-
-function matchReplacementCase(original: string, suggestion: string): string {
-  if (!original || !suggestion) return suggestion;
-  const firstOriginal = original[0] ?? "";
-  const isAllUpper = original.length > 1 && original === original.toUpperCase();
-  if (isAllUpper && suggestion === suggestion.toLowerCase()) {
-    return suggestion.toUpperCase();
-  }
-  const isCapitalized =
-    firstOriginal >= "A" &&
-    firstOriginal <= "Z" &&
-    suggestion[0] &&
-    suggestion[0] >= "a" &&
-    suggestion[0] <= "z";
-  if (isCapitalized) {
-    return suggestion[0]!.toUpperCase() + suggestion.slice(1);
-  }
-  return suggestion;
+export interface SpellToken {
+  start: number;
+  end: number;
+  word: string;
 }
 
 export interface SpellingCheckResult {
   isCorrect: boolean;
   suggestions: string[];
-}
-
-export function checkWordSpelling(rawWord: string): SpellingCheckResult | null {
-  const word = normalizeWord(rawWord);
-  if (isSkippableToken(word)) {
-    return { isCorrect: true, suggestions: [] };
-  }
-
-  const lower = word.toLowerCase();
-  if (sessionIgnoredWords.has(lower) || getCustomWordSet().has(lower)) {
-    return { isCorrect: true, suggestions: [] };
-  }
-
-  if (!spellInstance) {
-    return null;
-  }
-
-  if (spellInstance.correct(word)) {
-    return { isCorrect: true, suggestions: [] };
-  }
-
-  // Handle possessives like "TutIn's" cleanly against the base noun
-  if (lower.endsWith("'s") && word.length > 3) {
-    const base = word.slice(0, -2);
-    if (getCustomWordSet().has(base.toLowerCase()) || spellInstance.correct(base)) {
-      return { isCorrect: true, suggestions: [] };
-    }
-  }
-
-  const rawSuggestions = spellInstance.suggest(word);
-  const seen = new Set<string>();
-  const suggestions: string[] = [];
-  for (const cand of rawSuggestions) {
-    const cased = matchReplacementCase(rawWord, cand);
-    const key = cased.toLowerCase();
-    if (seen.has(key) || key === lower) continue;
-    seen.add(key);
-    suggestions.push(cased);
-    if (suggestions.length >= MAX_SUGGESTIONS) break;
-  }
-
-  return { isCorrect: false, suggestions };
-}
-
-export function addWordToDictionary(rawWord: string): void {
-  const word = normalizeWord(rawWord);
-  if (!word) return;
-  const existing = loadCustomWords();
-  const lower = word.toLowerCase();
-  if (!existing.some((w) => w.toLowerCase() === lower)) {
-    persistCustomWords([...existing, word]);
-  }
-  spellInstance?.add(word);
-}
-
-export function ignoreWordInSession(rawWord: string): void {
-  const word = normalizeWord(rawWord).toLowerCase();
-  if (word) {
-    sessionIgnoredWords.add(word);
-  }
 }
 
 export interface SpellcheckTargetMatch {
@@ -222,6 +60,419 @@ export interface ContextMenuTargetAnalysis {
   copyImage: () => Promise<void>;
 }
 
+export interface EditorContextHooks {
+  onBeforeMutate?: () => void;
+  onAfterPaste?: () => void;
+  onPasteImage?: (file: File) => Promise<void>;
+  onTryPasteVaultHtml?: (rawHtml: string) => Promise<boolean>;
+  onCutRange?: (range: Range) => void;
+}
+
+const editorHooksMap = new WeakMap<HTMLElement, EditorContextHooks>();
+
+export function registerEditorContextHooks(editorEl: HTMLElement, hooks: EditorContextHooks): void {
+  editorHooksMap.set(editorEl, hooks);
+}
+
+let workerInstance: Worker | null = null;
+let dictReady = false;
+let indexReady = false;
+let initPromise: Promise<boolean> | null = null;
+let initResolve: ((ok: boolean) => void) | null = null;
+let nextRequestId = 1;
+let customListenerRegistered = false;
+
+const pendingBatch = new Map<number, (results: Record<string, boolean>) => void>();
+const pendingSuggest = new Map<number, (res: SpellingCheckResult) => void>();
+const inFlightSuggest = new Map<string, Promise<SpellingCheckResult>>();
+
+const wordCorrectCache = new Map<string, boolean>();
+const suggestionsCache = new Map<string, string[]>();
+const sessionIgnoredWords = new Set<string>();
+let customWordSetCache: Set<string> | null = null;
+
+const readyListeners = new Set<() => void>();
+const changedListeners = new Set<() => void>();
+
+export function supportsCssHighlights(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof CSS !== "undefined" &&
+    "highlights" in CSS &&
+    typeof Highlight !== "undefined"
+  );
+}
+
+function getCustomWordSet(): Set<string> {
+  if (!customWordSetCache) {
+    customWordSetCache = new Set(readCustomDictionary().map((w) => w.toLowerCase()));
+  }
+  return customWordSetCache;
+}
+
+function setBoundedMapValue<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function notifyReadyListeners(): void {
+  for (const listener of Array.from(readyListeners)) {
+    listener();
+  }
+}
+
+function notifyChangedListeners(): void {
+  for (const listener of Array.from(changedListeners)) {
+    listener();
+  }
+}
+
+function syncCustomWordsFromStorage(): void {
+  const words = readCustomDictionary();
+  customWordSetCache = new Set(words.map((w) => w.toLowerCase()));
+  wordCorrectCache.clear();
+  suggestionsCache.clear();
+  if (workerInstance) {
+    postToWorker({ type: "setCustomWords", words });
+  }
+  notifyChangedListeners();
+}
+
+function ensureCustomDictionaryListener(): void {
+  if (customListenerRegistered || typeof window === "undefined") return;
+  customListenerRegistered = true;
+  window.addEventListener(CUSTOM_DICTIONARY_CHANGED_EVENT, syncCustomWordsFromStorage);
+}
+
+function postToWorker(msg: SpellcheckWorkerRequest): void {
+  workerInstance?.postMessage(msg);
+}
+
+function handleWorkerMessage(event: MessageEvent<SpellcheckWorkerResponse>): void {
+  const msg = event.data;
+  if (msg.type === "dictReady") {
+    dictReady = true;
+    initResolve?.(true);
+    initResolve = null;
+    notifyReadyListeners();
+    notifyChangedListeners();
+    return;
+  }
+
+  if (msg.type === "indexReady") {
+    indexReady = true;
+    notifyReadyListeners();
+    return;
+  }
+
+  if (msg.type === "initError") {
+    initPromise = null;
+    initResolve?.(false);
+    initResolve = null;
+    for (const resolve of pendingBatch.values()) resolve({});
+    pendingBatch.clear();
+    for (const resolve of pendingSuggest.values()) {
+      resolve({ isCorrect: true, suggestions: [] });
+    }
+    pendingSuggest.clear();
+    return;
+  }
+
+  if (msg.type === "checkBatchResult") {
+    const resolve = pendingBatch.get(msg.id);
+    if (resolve) {
+      pendingBatch.delete(msg.id);
+      for (const [w, ok] of Object.entries(msg.results)) {
+        setBoundedMapValue(wordCorrectCache, w, ok, MAX_CORRECT_CACHE_SIZE);
+      }
+      resolve(msg.results);
+    }
+    return;
+  }
+
+  if (msg.type === "suggestResult") {
+    const resolve = pendingSuggest.get(msg.id);
+    if (resolve) {
+      pendingSuggest.delete(msg.id);
+      const norm = normalizeWord(msg.word);
+      setBoundedMapValue(wordCorrectCache, norm, msg.isCorrect, MAX_CORRECT_CACHE_SIZE);
+      setBoundedMapValue(suggestionsCache, norm, msg.suggestions, MAX_SUGGEST_CACHE_SIZE);
+      resolve({ isCorrect: msg.isCorrect, suggestions: msg.suggestions });
+    }
+  }
+}
+
+export function subscribeSpellCheckerReady(listener: () => void): () => void {
+  if (dictReady && indexReady) {
+    listener();
+    return () => {};
+  }
+  readyListeners.add(listener);
+  if (dictReady) {
+    listener();
+  }
+  return () => {
+    readyListeners.delete(listener);
+  };
+}
+
+export function subscribeSpellCheckerChanged(listener: () => void): () => void {
+  ensureCustomDictionaryListener();
+  changedListeners.add(listener);
+  return () => {
+    changedListeners.delete(listener);
+  };
+}
+
+export function preloadSpellChecker(): Promise<boolean> {
+  if (typeof window === "undefined" || typeof Worker === "undefined") {
+    return Promise.resolve(false);
+  }
+  ensureCustomDictionaryListener();
+  if (dictReady) return Promise.resolve(true);
+  if (initPromise) return initPromise;
+
+  initPromise = new Promise<boolean>((resolve) => {
+    initResolve = resolve;
+    if (!workerInstance) {
+      workerInstance = new Worker(new URL("./spellcheck-worker.ts", import.meta.url), {
+        type: "module",
+      });
+      workerInstance.addEventListener("message", handleWorkerMessage);
+      workerInstance.addEventListener("error", () => {
+        initPromise = null;
+        initResolve?.(false);
+        initResolve = null;
+      });
+    }
+    const baseHref = window.location.href;
+    const wordsUrl = new URL(WORDS_URL, baseHref).href;
+    const bigramsUrl = new URL(BIGRAMS_URL, baseHref).href;
+    postToWorker({
+      type: "init",
+      wordsUrl,
+      bigramsUrl,
+      customWords: readCustomDictionary(),
+    });
+  });
+
+  return initPromise;
+}
+
+export function normalizeWord(raw: string): string {
+  return raw.replace(/’/g, "'").trim();
+}
+
+export function isSkippableToken(rawWord: string): boolean {
+  const word = normalizeWord(rawWord);
+  if (word.length <= 1) return true;
+  if (!LATIN_CHAR_RE.test(word)) return true;
+  if (/\d/.test(word)) return true;
+  if (CAMEL_CASE_RE.test(word)) return true;
+  if (/^(?:https?:\/\/|www\.|[\w.-]+@[\w.-]+\.\w+$|0x[0-9a-f]+$)/i.test(word)) return true;
+  return false;
+}
+
+/**
+ * Extracts checkable Latin word tokens from a plain-text segment while skipping
+ * URLs, emails, `snake_case` / path / dot identifiers, camelCase, and digits.
+ */
+export function extractSpellTokens(text: string): SpellToken[] {
+  if (!text) return [];
+
+  const urlSpans: Array<[number, number]> = [];
+  URL_OR_EMAIL_RE.lastIndex = 0;
+  let uMatch: RegExpExecArray | null;
+  while ((uMatch = URL_OR_EMAIL_RE.exec(text)) !== null) {
+    urlSpans.push([uMatch.index, uMatch.index + uMatch[0].length]);
+  }
+
+  const tokens: SpellToken[] = [];
+  WORD_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = WORD_TOKEN_RE.exec(text)) !== null) {
+    let start = match.index;
+    let end = start + match[0].length;
+
+    while (start < end && (text[start] === "'" || text[start] === "’")) {
+      start += 1;
+    }
+    while (end > start && (text[end - 1] === "'" || text[end - 1] === "’")) {
+      end -= 1;
+    }
+    if (end - start <= 1) continue;
+
+    if (urlSpans.some(([us, ue]) => start >= us && end <= ue)) continue;
+
+    const prevCh = start > 0 ? text[start - 1]! : "";
+    const nextCh = end < text.length ? text[end]! : "";
+    if (
+      prevCh === "_" ||
+      nextCh === "_" ||
+      prevCh === "/" ||
+      nextCh === "/" ||
+      prevCh === "@" ||
+      nextCh === "@"
+    ) {
+      continue;
+    }
+    // Skip dot-joined identifiers like `foo.bar` or `index.ts`, while keeping sentence-end `teh.`
+    if (prevCh === "." && start >= 2 && IDENTIFIER_CHAR_RE.test(text[start - 2]!)) {
+      continue;
+    }
+    if (nextCh === "." && end + 1 < text.length && IDENTIFIER_CHAR_RE.test(text[end + 1]!)) {
+      continue;
+    }
+
+    const word = text.slice(start, end);
+    if (isSkippableToken(word)) continue;
+
+    tokens.push({ start, end, word });
+  }
+
+  return tokens;
+}
+
+function isLocallyWhitelisted(word: string): boolean {
+  const lower = word.toLowerCase();
+  if (sessionIgnoredWords.has(lower) || getCustomWordSet().has(lower)) {
+    return true;
+  }
+  if (lower.endsWith("'s") && word.length > 3) {
+    const base = lower.slice(0, -2);
+    if (sessionIgnoredWords.has(base) || getCustomWordSet().has(base)) return true;
+  }
+  if (lower.endsWith("s'") && word.length > 3) {
+    const base = lower.slice(0, -1);
+    if (sessionIgnoredWords.has(base) || getCustomWordSet().has(base)) return true;
+  }
+  return false;
+}
+
+export function checkWordSpelling(rawWord: string): SpellingCheckResult | null {
+  const word = normalizeWord(rawWord);
+  if (isSkippableToken(word) || isLocallyWhitelisted(word)) {
+    return { isCorrect: true, suggestions: [] };
+  }
+
+  const cachedCorrect = wordCorrectCache.get(word);
+  if (cachedCorrect === undefined) return null;
+  if (cachedCorrect) return { isCorrect: true, suggestions: [] };
+
+  const cachedSuggestions = suggestionsCache.get(word);
+  if (cachedSuggestions !== undefined) {
+    return { isCorrect: false, suggestions: cachedSuggestions };
+  }
+  return null;
+}
+
+export function isWordKnownCorrectSync(rawWord: string): boolean | null {
+  const word = normalizeWord(rawWord);
+  if (isSkippableToken(word) || isLocallyWhitelisted(word)) {
+    return true;
+  }
+  return wordCorrectCache.get(word) ?? null;
+}
+
+export async function checkWordsBatch(rawWords: string[]): Promise<Record<string, boolean>> {
+  const output: Record<string, boolean> = {};
+  const toCheck: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of rawWords) {
+    const word = normalizeWord(raw);
+    if (!word) continue;
+    if (isSkippableToken(word) || isLocallyWhitelisted(word)) {
+      output[word] = true;
+      continue;
+    }
+    const cached = wordCorrectCache.get(word);
+    if (cached !== undefined) {
+      output[word] = cached;
+      continue;
+    }
+    if (!seen.has(word)) {
+      seen.add(word);
+      toCheck.push(word);
+    }
+  }
+
+  if (toCheck.length === 0) return output;
+
+  const ready = await preloadSpellChecker();
+  if (!ready || !workerInstance) {
+    for (const w of toCheck) output[w] = true;
+    return output;
+  }
+
+  const id = nextRequestId++;
+  const batchRes = await new Promise<Record<string, boolean>>((resolve) => {
+    pendingBatch.set(id, resolve);
+    postToWorker({ type: "checkBatch", id, words: toCheck });
+  });
+
+  for (const w of toCheck) {
+    output[w] = batchRes[w] ?? true;
+  }
+  return output;
+}
+
+export async function requestWordSpelling(rawWord: string): Promise<SpellingCheckResult> {
+  const word = normalizeWord(rawWord);
+  if (isSkippableToken(word) || isLocallyWhitelisted(word)) {
+    return { isCorrect: true, suggestions: [] };
+  }
+
+  const cached = checkWordSpelling(word);
+  if (cached) return cached;
+
+  const existing = inFlightSuggest.get(word);
+  if (existing) return existing;
+
+  const promise = (async (): Promise<SpellingCheckResult> => {
+    const ready = await preloadSpellChecker();
+    if (!ready || !workerInstance) {
+      return { isCorrect: true, suggestions: [] };
+    }
+    const id = nextRequestId++;
+    return await new Promise<SpellingCheckResult>((resolve) => {
+      pendingSuggest.set(id, resolve);
+      postToWorker({ type: "suggest", id, word, limit: MAX_SUGGESTIONS });
+    });
+  })().finally(() => {
+    inFlightSuggest.delete(word);
+  });
+
+  inFlightSuggest.set(word, promise);
+  return promise;
+}
+
+export function addWordToDictionary(rawWord: string): void {
+  const word = normalizeWord(rawWord);
+  if (!word) return;
+  const next = addCustomDictionaryWord(word);
+  customWordSetCache = new Set(next.map((w) => w.toLowerCase()));
+  wordCorrectCache.delete(word);
+  suggestionsCache.delete(word);
+  postToWorker({ type: "addCustomWord", word });
+  notifyChangedListeners();
+}
+
+export function ignoreWordInSession(rawWord: string): void {
+  const word = normalizeWord(rawWord);
+  const lower = word.toLowerCase();
+  if (!lower) return;
+  sessionIgnoredWords.add(lower);
+  wordCorrectCache.delete(word);
+  suggestionsCache.delete(word);
+  notifyChangedListeners();
+}
+
 function getCaretPoint(clientX: number, clientY: number): { node: Node; offset: number } | null {
   if (typeof document.caretRangeFromPoint === "function") {
     const range = document.caretRangeFromPoint(clientX, clientY);
@@ -241,41 +492,16 @@ function getCaretPoint(clientX: number, clientY: number): { node: Node; offset: 
   return null;
 }
 
-function extractWordRangeFromTextNode(
-  textNode: Text,
-  offset: number,
-): { start: number; end: number; word: string } | null {
-  const text = textNode.nodeValue ?? "";
+function findTokenAtTextOffset(text: string, offset: number): SpellToken | null {
   if (!text) return null;
-
-  let probe = Math.max(0, Math.min(offset, text.length));
-  if (probe > 0 && (probe === text.length || !WORD_CHAR_RE.test(text[probe]!))) {
-    if (WORD_CHAR_RE.test(text[probe - 1]!)) {
-      probe -= 1;
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  const tokens = extractSpellTokens(text);
+  for (const tok of tokens) {
+    if (clamped >= tok.start && clamped <= tok.end) {
+      return tok;
     }
   }
-  if (probe >= text.length || !WORD_CHAR_RE.test(text[probe]!)) {
-    return null;
-  }
-
-  let start = probe;
-  while (start > 0 && WORD_CHAR_RE.test(text[start - 1]!)) {
-    start -= 1;
-  }
-  let end = probe + 1;
-  while (end < text.length && WORD_CHAR_RE.test(text[end]!)) {
-    end += 1;
-  }
-
-  while (start < end && (text[start] === "'" || text[start] === "’" || text[start] === "-")) {
-    start += 1;
-  }
-  while (end > start && (text[end - 1] === "'" || text[end - 1] === "’" || text[end - 1] === "-")) {
-    end -= 1;
-  }
-
-  if (end <= start) return null;
-  return { start, end, word: text.slice(start, end) };
+  return null;
 }
 
 function findTextNodeWordAtPoint(
@@ -306,11 +532,11 @@ function findTextNodeWordAtPoint(
 
   if (!textNode || !editableRoot.contains(textNode)) return null;
   const parentEl = textNode.parentElement;
-  if (parentEl?.closest('[data-note-image-block="true"]')) {
+  if (parentEl?.closest(EXCLUDED_SPELLCHECK_SELECTOR)) {
     return null;
   }
 
-  const found = extractWordRangeFromTextNode(textNode, offset);
+  const found = findTokenAtTextOffset(textNode.nodeValue ?? "", offset);
   if (!found) return null;
 
   const range = document.createRange();
@@ -332,9 +558,7 @@ function findTextNodeWordAtPoint(
   return { textNode, start: found.start, end: found.end, word: found.word, range };
 }
 
-function findInputWordAtCaret(
-  inputEl: HTMLInputElement | HTMLTextAreaElement,
-): { start: number; end: number; word: string } | null {
+function findInputWordAtCaret(inputEl: HTMLInputElement | HTMLTextAreaElement): SpellToken | null {
   const value = inputEl.value;
   const selStart = inputEl.selectionStart ?? 0;
   const selEnd = inputEl.selectionEnd ?? selStart;
@@ -342,35 +566,12 @@ function findInputWordAtCaret(
 
   if (selEnd > selStart) {
     const chunk = value.slice(selStart, selEnd).trim();
-    if (chunk && !/\s/.test(chunk)) {
+    if (chunk && !/\s/.test(chunk) && !isSkippableToken(chunk)) {
       return { start: selStart, end: selEnd, word: chunk };
     }
   }
 
-  let probe = Math.max(0, Math.min(selStart, value.length));
-  if (probe > 0 && (probe === value.length || !WORD_CHAR_RE.test(value[probe]!))) {
-    if (WORD_CHAR_RE.test(value[probe - 1]!)) {
-      probe -= 1;
-    }
-  }
-  if (probe >= value.length || !WORD_CHAR_RE.test(value[probe]!)) return null;
-
-  let start = probe;
-  while (start > 0 && WORD_CHAR_RE.test(value[start - 1]!)) start -= 1;
-  let end = probe + 1;
-  while (end < value.length && WORD_CHAR_RE.test(value[end]!)) end += 1;
-
-  while (start < end && (value[start] === "'" || value[start] === "’" || value[start] === "-")) {
-    start += 1;
-  }
-  while (
-    end > start &&
-    (value[end - 1] === "'" || value[end - 1] === "’" || value[end - 1] === "-")
-  ) {
-    end -= 1;
-  }
-  if (end <= start) return null;
-  return { start, end, word: value.slice(start, end) };
+  return findTokenAtTextOffset(value, selStart);
 }
 
 function applyContentEditableReplacement(
@@ -557,7 +758,6 @@ export function inspectAppContextTarget({
 
   const isEditable = Boolean(inputEl || editableRoot);
 
-  // Inspect input/textarea
   if (inputEl) {
     const sStart = inputEl.selectionStart ?? 0;
     const sEnd = inputEl.selectionEnd ?? sStart;
@@ -609,7 +809,6 @@ export function inspectAppContextTarget({
     };
   }
 
-  // Inspect contentEditable or selectable note surface
   let savedRange: Range | null = null;
   let selectedText = "";
   let selectedPayload: ReturnType<typeof extractRangeClipboardPayload> | null = null;
@@ -631,11 +830,9 @@ export function inspectAppContextTarget({
     if (clickedWord) {
       const keepExistingSelection =
         savedRange && !savedRange.collapsed && isPointInsideRange(savedRange, clientX, clientY);
-      const spellCheck = checkWordSpelling(clickedWord.word);
-      const isMisspelled = spellCheck ? !spellCheck.isCorrect : false;
+      const knownCorrect = isWordKnownCorrectSync(clickedWord.word);
 
-      if (!keepExistingSelection && isMisspelled) {
-        // Visually highlight misspelled word on right-click (matching Chrome/Obsidian UX)
+      if (!keepExistingSelection && knownCorrect === false) {
         sel?.removeAllRanges();
         sel?.addRange(clickedWord.range);
         savedRange = clickedWord.range.cloneRange();

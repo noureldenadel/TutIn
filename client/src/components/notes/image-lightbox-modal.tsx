@@ -14,7 +14,7 @@ const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
 
 function clampZoom(value: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 1000) / 1000));
 }
 
 export interface ImageLightboxModalProps {
@@ -34,6 +34,7 @@ export function ImageLightboxModal({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [animateTransform, setAnimateTransform] = useState(false);
   const [contextMenu, setContextMenu] = useState<StandaloneContextMenuState | null>(null);
   const dragRef = useRef<{
     startX: number;
@@ -43,11 +44,13 @@ export function ImageLightboxModal({
   } | null>(null);
 
   const resetView = useCallback(() => {
+    setAnimateTransform(true);
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, []);
 
   const stepZoom = useCallback((delta: number) => {
+    setAnimateTransform(true);
     setZoom((prev) => {
       const next = clampZoom(prev + delta);
       if (next <= 1) {
@@ -113,8 +116,20 @@ export function ImageLightboxModal({
       onWheel={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        const delta = e.deltaY < 0 ? 0.15 : -0.15;
-        stepZoom(delta);
+        let delta = e.deltaY;
+        if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) delta *= 33;
+        else if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) delta *= 800;
+        if (delta === 0) return;
+        const clampedDelta = Math.max(-240, Math.min(240, delta));
+        const factor = Math.exp(-clampedDelta * 0.0026);
+        setAnimateTransform(false);
+        setZoom((prev) => {
+          const next = clampZoom(prev * factor);
+          if (next <= 1) {
+            setPan({ x: 0, y: 0 });
+          }
+          return next;
+        });
       }}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
@@ -161,6 +176,7 @@ export function ImageLightboxModal({
         onDoubleClick={(e) => {
           e.stopPropagation();
           if (zoom === 1) {
+            setAnimateTransform(true);
             setZoom(2);
           } else {
             resetView();
@@ -171,6 +187,7 @@ export function ImageLightboxModal({
           e.preventDefault();
           e.stopPropagation();
           e.currentTarget.setPointerCapture(e.pointerId);
+          setAnimateTransform(false);
           setIsDragging(true);
           dragRef.current = {
             startX: e.clientX,
@@ -196,7 +213,10 @@ export function ImageLightboxModal({
         }}
         style={{
           transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-          transition: isDragging ? "none" : "transform 140ms cubic-bezier(0.22, 1, 0.36, 1)",
+          transition:
+            isDragging || !animateTransform
+              ? "none"
+              : "transform 140ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
         className={
           zoom > 1

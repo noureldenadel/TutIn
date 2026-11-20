@@ -60,6 +60,46 @@ export function formatDurationClock(seconds?: number): string {
   return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+/** Compact hours-and-minutes clock duration (`01:24` or `00:18`, falling back to `00:00`). */
+export function formatDurationHoursMinutes(seconds?: number): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return "00:00";
+  const totalMins = Math.max(1, Math.round(seconds / 60));
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+}
+
+/** Parses `HH:MM` (hours:minutes), `HH:MM:SS`, or legacy `1h 30m` text into total seconds. */
+export function parseHoursMinutesToSeconds(label: string): number {
+  const trimmed = label.trim();
+  if (!trimmed) return 0;
+
+  if (trimmed.includes(":")) {
+    const rawParts = trimmed.split(":").map((part) => part.trim());
+    if (rawParts.some((part) => !part)) return 0;
+    const parts = rawParts.map((part) => Number(part));
+    if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+    if (parts.length === 3) {
+      return Math.round((parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60 + (parts[2] ?? 0));
+    }
+    if (parts.length === 2) {
+      return Math.round((parts[0] ?? 0) * 3600 + (parts[1] ?? 0) * 60);
+    }
+    return 0;
+  }
+
+  const unitMatch = trimmed.match(/^(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+(?:\.\d+)?)\s*m)?$/i);
+  if (unitMatch && (unitMatch[1] || unitMatch[2])) {
+    const hrs = Number(unitMatch[1] || 0);
+    const mins = Number(unitMatch[2] || 0);
+    if (Number.isFinite(hrs) && Number.isFinite(mins)) {
+      return Math.round(hrs * 3600 + mins * 60);
+    }
+  }
+
+  return 0;
+}
+
 export function formatMinutesLabel(minutes: number): string {
   if (!Number.isFinite(minutes) || minutes <= 0) return "0m";
   const m = Math.round(minutes);

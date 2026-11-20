@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { getStroke } from "perfect-freehand";
 import type { CanvasStroke } from "@/lib/course-canvas";
 import { getStrokeCssColor } from "@/components/canvas/canvas-tokens";
@@ -54,7 +54,7 @@ function getCachedStrokePath(stroke: CanvasStroke, isActive: boolean): string {
   return computed;
 }
 
-export function CanvasInkLayer({
+export const CanvasInkLayer = memo(function CanvasInkLayer({
   strokes,
   activeStroke,
 }: {
@@ -90,4 +90,4 @@ export function CanvasInkLayer({
       )}
     </svg>
   );
-}
+});

@@ -37,11 +37,11 @@ Video courses live scattered across folders, YouTube playlists, and cloud drives
 
 | Pillar | What You Get |
 |---|---|
-| **Unified Course Library** | Import local course folders, YouTube playlists, Google Drive folders, or external links. Deterministic geometric covers, instructor profiles, tag filters, and folder resync (`SyncPreviewModal`) keep moved files intact. |
+| **Unified Course Library** | Import local course folders, YouTube playlists, Google Drive folders, or external courses. Deterministic geometric covers, instructor profiles, tag filters, and folder resync (`SyncPreviewModal`) keep moved files intact. |
 | **Distraction-Free Study Player** | Plays `.mp4`, `.mkv`, `.webm`, `.mov`, `.m4v`, and MPEG-TS (`.ts`) streams plus YouTube/Drive embeds. Includes hold-to-`2×` speed boost, 3-second `Up next` countdown, native PiP, and full keyboard navigation. |
 | **Broadcast Captions & Transcripts** | Viewport-scaled draggable captions (`S`/`M`/`L`, `Box`/`Outline`), half-open `[start, end)` timestamp seeking, hover copy, and bidirectional drag-to-copy across cues. |
 | **29-Language AI Subtitles & Dubbing** | Local `faster-whisper` transcription (with WebGPU/WASM browser fallback), offline `NLLB-200` + OpenRouter Arabic dialect (`ar-eg` / `ar-sa`) translation, and dual-engine voice dubbing (`edge-tts` neural voices or local `XTTS-v2` instructor voice cloning with `Off` / `Music & SFX` Demucs stems). |
-| **Obsidian-Style Notes & 2D Canvas** | Timestamped Live-Preview Markdown notes with video frame capture, in-place freehand image cropping, and BiDi image alignment. Open `/canvas/:courseId` for 2D auto-organized Video Artboards (`Modules` / `Rows` / `Masonry`), chronological arrows, `Alt+Drag` duplication, `Ctrl+C`/`V`, `10%–300%` SVG dot grid, and `perfect-freehand` ink. |
+| **Obsidian-Style Notes & 2D Canvas** | Timestamped Live-Preview Markdown notes with video frame capture, in-place freehand image cropping, and BiDi image alignment. Open `/canvas/:courseId` for 2D auto-organized Video Artboards (`Modules` / `Rows` / `Masonry`), chronological arrows, `Alt+Drag` duplication, `Ctrl+C`/`V`, `10%–300%` adaptive dot grid, and `perfect-freehand` ink. |
 | **Learning OS & Privacy** | Multi-course prerequisite Roadmaps, calendar Watch History, tag-weighted Statistics & streaks, 6 OKLCH theme presets (`Light`/`Dark`/`System`), and full JSON workspace export/import. |
 
 <!-- Screenshot slots: add exported PNGs under docs/screenshots/ and uncomment when ready:

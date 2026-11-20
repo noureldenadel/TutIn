@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowRight,
@@ -21,12 +29,14 @@ import { toast } from "sonner";
 
 import { apiRequest } from "@/lib/api";
 import { generateId, useCoursesList, type Course } from "@/lib/courses";
-import { CanvasDotGrid } from "@/components/canvas/canvas-dot-grid";
+import { CanvasDotGrid, type CanvasDotGridHandle } from "@/components/canvas/canvas-dot-grid";
 import {
   computeCanvasEdgeOpacity,
   computeCanvasEdgeScale,
   computeEdgeHitStrokeWidth,
 } from "@/components/canvas/canvas-tokens";
+import { useCanvasCamera } from "@/components/canvas/use-canvas-camera";
+import type { CanvasViewport } from "@/lib/course-canvas";
 import { CourseThumbnail } from "@/components/layout/course-thumbnail";
 import { Button } from "@/components/ui/button";
 import { RoadmapSkeleton } from "@/components/ui/skeleton";
@@ -201,8 +211,13 @@ export function RoadmapPage() {
   const [panStart, setPanStart] = useState({ x: 0, y: 0 });
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const worldStageRef = useRef<HTMLDivElement>(null);
+  const dotGridRef = useRef<CanvasDotGridHandle>(null);
+  const edgesSvgRef = useRef<SVGSVGElement>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement>(null);
   const roadmapsRef = useRef<Roadmap[]>([]);
   const saveTimersRef = useRef<Map<string, number>>(new Map());
+  const lastSyncedRoadmapIdRef = useRef<string>("");
 
   useEffect(() => {
     roadmapsRef.current = roadmaps;
@@ -281,6 +296,72 @@ export function RoadmapPage() {
     () => roadmaps.find((r) => r.id === currentId) ?? roadmaps[0] ?? null,
     [roadmaps, currentId],
   );
+  const currentRoadmapRef = useRef<Roadmap | null>(null);
+  currentRoadmapRef.current = currentRoadmap;
+
+  const applyRoadmapEdgesZoom = useCallback((vp: CanvasViewport) => {
+    const svg = edgesSvgRef.current;
+    if (!svg) return;
+    const edgeScale = computeCanvasEdgeScale(vp.zoom);
+    const hitStrokeWidth = computeEdgeHitStrokeWidth(vp.zoom, 24);
+    const edgeOpacity = Math.max(0.42, computeCanvasEdgeOpacity(vp.zoom, false, false) - 0.18);
+    svg.style.setProperty("--rm-edge-scale", String(edgeScale));
+    svg.style.setProperty("--rm-hit-w", `${hitStrokeWidth}px`);
+    svg.style.setProperty("--rm-halo-w", `${18 * edgeScale}px`);
+    svg.style.setProperty("--rm-edge-opacity", String(edgeOpacity));
+    svg.style.setProperty("--rm-badge-scale", String(Math.min(3, edgeScale)));
+  }, []);
+
+  const handleRoadmapCameraSettle = useCallback(
+    (settledVp: CanvasViewport) => {
+      const active = currentRoadmapRef.current;
+      if (!active) return;
+      if (
+        active.pan.x === settledVp.x &&
+        active.pan.y === settledVp.y &&
+        active.zoom === settledVp.zoom
+      ) {
+        return;
+      }
+      const nextRoadmap: Roadmap = {
+        ...active,
+        pan: { x: settledVp.x, y: settledVp.y },
+        zoom: settledVp.zoom,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextList = roadmapsRef.current.map((r) => (r.id === active.id ? nextRoadmap : r));
+      roadmapsRef.current = nextList;
+      setRoadmaps(nextList);
+      schedulePersistRoadmap(nextRoadmap, 200);
+    },
+    [schedulePersistRoadmap],
+  );
+
+  const camera = useCanvasCamera({
+    viewportRef: containerRef,
+    worldStageRef,
+    dotGridRef,
+    zoomTextRef: zoomLabelRef,
+    initialViewport: {
+      x: currentRoadmap?.pan.x ?? 40,
+      y: currentRoadmap?.pan.y ?? 40,
+      zoom: currentRoadmap?.zoom ?? 1,
+    },
+    minZoom: 0.35,
+    maxZoom: 2.0,
+    onFrame: applyRoadmapEdgesZoom,
+    onSettle: handleRoadmapCameraSettle,
+  });
+
+  useLayoutEffect(() => {
+    if (!currentRoadmap) return;
+    if (lastSyncedRoadmapIdRef.current !== currentRoadmap.id) {
+      lastSyncedRoadmapIdRef.current = currentRoadmap.id;
+      const vp = { x: currentRoadmap.pan.x, y: currentRoadmap.pan.y, zoom: currentRoadmap.zoom };
+      camera.setImmediateViewport(vp);
+      applyRoadmapEdgesZoom(vp);
+    }
+  }, [applyRoadmapEdgesZoom, camera, currentRoadmap]);
 
   const updateCurrentRoadmap = useCallback(
     (updater: (prev: Roadmap) => Roadmap, delayMs = 200) => {
@@ -436,9 +517,10 @@ export function RoadmapPage() {
 
     const container = containerRef.current;
     const rect = container?.getBoundingClientRect() || { width: 900, height: 600 };
+    const vp = camera.getTargetViewport();
 
-    const centerX = (rect.width / 2 - currentRoadmap.pan.x) / currentRoadmap.zoom;
-    const centerY = (rect.height / 2 - currentRoadmap.pan.y) / currentRoadmap.zoom;
+    const centerX = (rect.width / 2 - vp.x) / vp.zoom;
+    const centerY = (rect.height / 2 - vp.y) / vp.zoom;
     const offset = (currentRoadmap.nodes.length % 5) * 30;
 
     const newNode: RoadmapNode = {
@@ -515,41 +597,43 @@ export function RoadmapPage() {
     );
   };
 
-  const handleZoom = (delta: number) => {
-    updateCurrentRoadmap((prev) => ({
-      ...prev,
-      zoom: Math.min(2.0, Math.max(0.35, Math.round((prev.zoom + delta) * 100) / 100)),
-    }));
+  const handleZoom = (factor: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    camera.zoomByFactorAtScreenPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+      factor,
+      {
+        profile: "programmatic",
+      },
+    );
   };
 
   const handleResetView = () => {
-    updateCurrentRoadmap(
-      (prev) => ({
-        ...prev,
-        zoom: 1,
-        pan: { x: 40, y: 40 },
-      }),
-      0,
-    );
+    camera.flyToViewport({ x: 40, y: 40, zoom: 1 }, { profile: "programmatic" });
   };
 
   const handleNodeMouseDown = (e: React.MouseEvent, node: RoadmapNode) => {
     e.stopPropagation();
     if (!currentRoadmap) return;
+    const zoom = camera.getViewport().zoom;
     setDraggedNodeId(node.id);
     setSelectedNodeId(node.id);
     setDragOffset({
-      x: e.clientX - node.x * currentRoadmap.zoom,
-      y: e.clientY - node.y * currentRoadmap.zoom,
+      x: e.clientX - node.x * zoom,
+      y: e.clientY - node.y * zoom,
     });
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     if (draggedNodeId) return;
+    const vp = camera.getViewport();
     setIsPanning(true);
+    camera.setActiveGesture(true);
     setPanStart({
-      x: e.clientX - (currentRoadmap?.pan.x || 0),
-      y: e.clientY - (currentRoadmap?.pan.y || 0),
+      x: e.clientX - vp.x,
+      y: e.clientY - vp.y,
     });
     setSelectedNodeId(null);
   };
@@ -558,8 +642,9 @@ export function RoadmapPage() {
     (e: MouseEvent) => {
       if (!currentRoadmap) return;
       if (draggedNodeId) {
-        const newX = Math.round((e.clientX - dragOffset.x) / currentRoadmap.zoom);
-        const newY = Math.round((e.clientY - dragOffset.y) / currentRoadmap.zoom);
+        const zoom = camera.getViewport().zoom;
+        const newX = Math.round((e.clientX - dragOffset.x) / zoom);
+        const newY = Math.round((e.clientY - dragOffset.y) / zoom);
         setRoadmaps((prevList) =>
           prevList.map((r) =>
             r.id === currentRoadmap.id
@@ -573,28 +658,25 @@ export function RoadmapPage() {
           ),
         );
       } else if (isPanning) {
-        const nextPan = {
-          x: Math.round(e.clientX - panStart.x),
-          y: Math.round(e.clientY - panStart.y),
-        };
-        setRoadmaps((prevList) =>
-          prevList.map((r) => (r.id === currentRoadmap.id ? { ...r, pan: nextPan } : r)),
-        );
+        camera.panTo(e.clientX - panStart.x, e.clientY - panStart.y, { animate: false });
       }
     },
-    [currentRoadmap, draggedNodeId, dragOffset, isPanning, panStart],
+    [camera, currentRoadmap, draggedNodeId, dragOffset, isPanning, panStart],
   );
 
   const handleMouseUp = useCallback(() => {
-    if (draggedNodeId || isPanning) {
-      setDraggedNodeId(null);
+    if (isPanning) {
       setIsPanning(false);
+      camera.setActiveGesture(false);
+    }
+    if (draggedNodeId) {
+      setDraggedNodeId(null);
       const latest = roadmapsRef.current.find((r) => r.id === currentId);
       if (latest) {
         schedulePersistRoadmap(latest, 150);
       }
     }
-  }, [draggedNodeId, isPanning, currentId, schedulePersistRoadmap]);
+  }, [camera, draggedNodeId, isPanning, currentId, schedulePersistRoadmap]);
 
   useEffect(() => {
     window.addEventListener("mousemove", handleMouseMove);
@@ -612,46 +694,20 @@ export function RoadmapPage() {
     if (!el || !currentRoadmapId) return;
 
     const onWheel = (e: WheelEvent) => {
-      if (e.deltaY === 0) return;
       e.preventDefault();
-
-      const active = roadmapsRef.current.find((r) => r.id === currentRoadmapId);
-      if (!active) return;
-
-      const rect = el.getBoundingClientRect();
-      const pointerX = e.clientX - rect.left;
-      const pointerY = e.clientY - rect.top;
-
-      // Zoom toward the cursor when scrolling anywhere over the roadmap canvas
-      const scaleFactor = Math.exp(-e.deltaY * 0.0015);
-      const nextZoom = Math.min(
-        2.0,
-        Math.max(0.35, Math.round(active.zoom * scaleFactor * 1000) / 1000),
-      );
-      if (nextZoom === active.zoom) return;
-
-      const ratio = nextZoom / active.zoom;
-      const nextRoadmap: Roadmap = {
-        ...active,
-        zoom: nextZoom,
-        pan: {
-          x: Math.round((pointerX - (pointerX - active.pan.x) * ratio) * 100) / 100,
-          y: Math.round((pointerY - (pointerY - active.pan.y) * ratio) * 100) / 100,
-        },
-        updatedAt: new Date().toISOString(),
-      };
-
-      const nextList = roadmapsRef.current.map((r) =>
-        r.id === currentRoadmapId ? nextRoadmap : r,
-      );
-      roadmapsRef.current = nextList;
-      setRoadmaps(nextList);
-      schedulePersistRoadmap(nextRoadmap, 200);
+      if (e.ctrlKey || e.metaKey) {
+        const isPhysicalModifier =
+          camera.isPhysicalCtrlOrMetaPressed() ||
+          e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+          (Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 90 && Math.abs(e.deltaY) % 10 === 0);
+        if (isPhysicalModifier) return;
+      }
+      camera.handleZoomWheel(e);
     };
 
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [currentRoadmapId, schedulePersistRoadmap]);
+  }, [camera, currentRoadmapId]);
 
   const filteredDrawerCourses = useMemo(() => {
     const q = courseQuery.trim().toLowerCase();
@@ -901,16 +957,20 @@ export function RoadmapPage() {
           className="relative flex-1 cursor-grab select-none overflow-hidden active:cursor-grabbing"
         >
           <CanvasDotGrid
+            ref={dotGridRef}
             x={currentRoadmap.pan.x}
             y={currentRoadmap.pan.y}
             zoom={currentRoadmap.zoom}
             baseStep={22}
           />
-          <div className="absolute right-4 top-4 z-30 flex flex-col items-center gap-1.5 rounded-lg bg-card/90 p-1 shadow-workspace backdrop-blur-md">
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute right-4 top-4 z-30 flex flex-col items-center gap-1.5 rounded-lg bg-card/90 p-1 shadow-workspace backdrop-blur-md"
+          >
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => handleZoom(0.2)}
+              onClick={() => handleZoom(1.22)}
               className="size-8 rounded-md"
               title="Zoom in"
             >
@@ -919,7 +979,7 @@ export function RoadmapPage() {
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => handleZoom(-0.2)}
+              onClick={() => handleZoom(0.82)}
               className="size-8 rounded-md"
               title="Zoom out"
             >
@@ -934,7 +994,10 @@ export function RoadmapPage() {
             >
               <Maximize2 className="size-4" />
             </Button>
-            <span className="px-1 font-mono text-[10px] font-semibold text-muted-foreground">
+            <span
+              ref={zoomLabelRef}
+              className="px-1 font-mono text-[10px] font-semibold text-muted-foreground"
+            >
               {Math.round(currentRoadmap.zoom * 100)}%
             </span>
           </div>
@@ -953,218 +1016,225 @@ export function RoadmapPage() {
             </div>
           )}
 
-          <svg
-            className="pointer-events-none absolute inset-0 size-full overflow-visible"
-            style={{
-              transform: `translate(${currentRoadmap.pan.x}px, ${currentRoadmap.pan.y}px) scale(${currentRoadmap.zoom})`,
-              transformOrigin: "0 0",
-            }}
-          >
-            <defs>
-              <marker
-                id="roadmap-arrow"
-                viewBox="0 0 10 10"
-                refX="7"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--foreground)" opacity="0.65" />
-              </marker>
-            </defs>
-            {currentRoadmap.connections.map((conn) => {
-              const fromNode = currentRoadmap.nodes.find((n) => n.id === conn.fromNodeId);
-              const toNode = currentRoadmap.nodes.find((n) => n.id === conn.toNodeId);
-              if (!fromNode || !toNode) return null;
-
-              const points = getNodeEdgePoint(fromNode, toNode);
-              const { cp1, cp2 } = getBezierControlPoints(points.from, points.to);
-              const midX = (points.from.x + points.to.x) / 2;
-              const midY = (points.from.y + points.to.y) / 2;
-              const edgeScale = computeCanvasEdgeScale(currentRoadmap.zoom);
-              const hitStrokeWidth = computeEdgeHitStrokeWidth(currentRoadmap.zoom, 24);
-              const edgeOpacity = Math.max(
-                0.42,
-                computeCanvasEdgeOpacity(currentRoadmap.zoom, false, false) - 0.18,
-              );
-
-              return (
-                <g key={conn.id} className="group pointer-events-auto cursor-pointer">
-                  <path
-                    d={`M ${points.from.x} ${points.from.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${points.to.x} ${points.to.y}`}
-                    fill="none"
-                    stroke="var(--foreground)"
-                    strokeWidth={18 * edgeScale}
-                    strokeLinecap="round"
-                    className="pointer-events-none opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-10"
-                  />
-                  <path
-                    d={`M ${points.from.x} ${points.from.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${points.to.x} ${points.to.y}`}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={hitStrokeWidth}
-                    strokeLinecap="round"
-                    onClick={() => handleRemoveConnection(conn.id)}
-                  />
-                  <path
-                    d={`M ${points.from.x} ${points.from.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${points.to.x} ${points.to.y}`}
-                    fill="none"
-                    stroke="var(--foreground)"
-                    strokeOpacity={edgeOpacity}
-                    strokeWidth={2 * edgeScale}
-                    strokeLinecap="round"
-                    markerEnd="url(#roadmap-arrow)"
-                    className="transition-[stroke,stroke-opacity,stroke-width] duration-150 ease-out group-hover:stroke-destructive group-hover:stroke-opacity-90"
-                  />
-                  <g
-                    transform={`translate(${midX}, ${midY}) scale(${Math.min(3, edgeScale)})`}
-                    className="opacity-0 transition-opacity group-hover:opacity-100"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRemoveConnection(conn.id);
-                    }}
-                  >
-                    <circle
-                      r="11"
-                      fill="var(--card)"
-                      stroke="var(--destructive)"
-                      strokeWidth="1.5"
-                    />
-                    <text
-                      x="0"
-                      y="1"
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      fill="var(--destructive)"
-                      fontSize="12"
-                      fontWeight="bold"
-                    >
-                      ×
-                    </text>
-                  </g>
-                </g>
-              );
-            })}
-          </svg>
-
           <div
-            className="absolute inset-0"
-            style={{
-              transform: `translate(${currentRoadmap.pan.x}px, ${currentRoadmap.pan.y}px) scale(${currentRoadmap.zoom})`,
-              transformOrigin: "0 0",
-            }}
+            ref={worldStageRef}
+            className="pointer-events-none absolute inset-0"
+            style={{ transformOrigin: "0 0" }}
           >
-            {currentRoadmap.nodes.map((node) => {
-              const course = courseMap.get(node.courseId);
-              if (!course) return null;
-
-              const completed = course.completedVideos;
-              const isSelected = selectedNodeId === node.id;
-              const isConnectingSource = connectingFrom === node.id;
-
-              return (
-                <div
-                  key={node.id}
-                  onMouseDown={(e) => handleNodeMouseDown(e, node)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (connectingFrom && connectingFrom !== node.id) {
-                      handleConnectClick(node.id);
-                    }
-                  }}
-                  className={cn(
-                    "group/node absolute cursor-grab select-none rounded-xl bg-card shadow-card transition-shadow active:cursor-grabbing",
-                    isSelected && "shadow-workspace ring-2 ring-foreground/30",
-                    isConnectingSource && "shadow-workspace ring-2 ring-primary",
-                    connectingFrom &&
-                      connectingFrom !== node.id &&
-                      "hover:ring-2 hover:ring-primary/40",
-                  )}
-                  style={{
-                    left: node.x,
-                    top: node.y,
-                    width: node.width,
-                    minHeight: node.height,
-                  }}
+            <svg
+              ref={edgesSvgRef}
+              className="pointer-events-none absolute inset-0 size-full overflow-visible"
+              style={
+                {
+                  "--rm-edge-scale": String(computeCanvasEdgeScale(currentRoadmap.zoom)),
+                  "--rm-hit-w": `${computeEdgeHitStrokeWidth(currentRoadmap.zoom, 24)}px`,
+                  "--rm-halo-w": `${18 * computeCanvasEdgeScale(currentRoadmap.zoom)}px`,
+                  "--rm-edge-opacity": String(
+                    Math.max(
+                      0.42,
+                      computeCanvasEdgeOpacity(currentRoadmap.zoom, false, false) - 0.18,
+                    ),
+                  ),
+                } as CSSProperties
+              }
+            >
+              <defs>
+                <marker
+                  id="roadmap-arrow"
+                  viewBox="0 0 10 10"
+                  refX="7"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
                 >
-                  <div className="relative aspect-video w-full overflow-hidden rounded-t-xl border-b border-border/50">
-                    <CourseThumbnail course={course} />
-                    <span className="duration-badge-text absolute bottom-2 right-2 inline-flex h-5 items-center justify-center rounded-sm bg-black/70 px-1.5 font-mono text-[10px] font-medium tabular-nums text-white backdrop-blur-md">
-                      {course.duration}
-                    </span>
-                    <button
-                      type="button"
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--foreground)" opacity="0.65" />
+                </marker>
+              </defs>
+              {currentRoadmap.connections.map((conn) => {
+                const fromNode = currentRoadmap.nodes.find((n) => n.id === conn.fromNodeId);
+                const toNode = currentRoadmap.nodes.find((n) => n.id === conn.toNodeId);
+                if (!fromNode || !toNode) return null;
+
+                const points = getNodeEdgePoint(fromNode, toNode);
+                const { cp1, cp2 } = getBezierControlPoints(points.from, points.to);
+                const midX = (points.from.x + points.to.x) / 2;
+                const midY = (points.from.y + points.to.y) / 2;
+                const edgeScale = computeCanvasEdgeScale(currentRoadmap.zoom);
+
+                return (
+                  <g key={conn.id} className="group pointer-events-auto cursor-pointer">
+                    <path
+                      d={`M ${points.from.x} ${points.from.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${points.to.x} ${points.to.y}`}
+                      fill="none"
+                      stroke="var(--foreground)"
+                      strokeLinecap="round"
+                      style={{ strokeWidth: "var(--rm-halo-w)" }}
+                      className="pointer-events-none opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-10"
+                    />
+                    <path
+                      d={`M ${points.from.x} ${points.from.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${points.to.x} ${points.to.y}`}
+                      fill="none"
+                      stroke="transparent"
+                      strokeLinecap="round"
+                      style={{ strokeWidth: "var(--rm-hit-w)" }}
+                      onClick={() => handleRemoveConnection(conn.id)}
+                    />
+                    <path
+                      d={`M ${points.from.x} ${points.from.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${points.to.x} ${points.to.y}`}
+                      fill="none"
+                      stroke="var(--foreground)"
+                      strokeLinecap="round"
+                      markerEnd="url(#roadmap-arrow)"
+                      style={{
+                        strokeOpacity: "var(--rm-edge-opacity)",
+                        strokeWidth: "calc(2px * var(--rm-edge-scale, 1))",
+                      }}
+                      className="transition-[stroke,stroke-opacity] duration-150 ease-out group-hover:stroke-destructive group-hover:stroke-opacity-90"
+                    />
+                    <g
+                      transform={`translate(${midX}, ${midY}) scale(${Math.min(3, edgeScale)})`}
+                      className="opacity-0 transition-opacity group-hover:opacity-100"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleRemoveNode(node.id);
+                        handleRemoveConnection(conn.id);
                       }}
-                      className="absolute right-2 top-2 rounded-md bg-card/85 p-1 text-muted-foreground opacity-0 backdrop-blur-md transition-opacity hover:text-destructive group-hover/node:opacity-100 [@media(hover:none)]:opacity-100"
-                      title="Remove from roadmap"
                     >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="p-3.5">
-                    <h3
-                      className="truncate text-sm font-semibold text-foreground"
-                      title={course.title}
-                    >
-                      {course.title}
-                    </h3>
-
-                    <div className="mt-3 h-1 overflow-hidden rounded-sm bg-secondary">
-                      <div
-                        className="h-full bg-foreground/55"
-                        style={{ width: `${course.progress}%` }}
+                      <circle
+                        r="11"
+                        fill="var(--card)"
+                        stroke="var(--destructive)"
+                        strokeWidth="1.5"
                       />
-                    </div>
-                    <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span>
-                        {completed}/{course.lessons} lessons
-                      </span>
-                      <span className="font-semibold text-foreground/75">{course.progress}%</span>
-                    </div>
-
-                    <div className="mt-3.5 flex items-center gap-2 border-t border-border/50 pt-3">
-                      <Button
-                        asChild
-                        variant="secondary"
-                        size="sm"
-                        className="h-8 flex-1 rounded-md text-xs font-medium"
+                      <text
+                        x="0"
+                        y="1"
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fill="var(--destructive)"
+                        fontSize="12"
+                        fontWeight="bold"
                       >
-                        <Link to="/learn/$courseId" params={{ courseId: course.id }}>
-                          <Play className="mr-1 size-3.5 fill-current" />
-                          Study
-                        </Link>
-                      </Button>
+                        ×
+                      </text>
+                    </g>
+                  </g>
+                );
+              })}
+            </svg>
 
-                      <Button
+            <div className="pointer-events-auto absolute inset-0">
+              {currentRoadmap.nodes.map((node) => {
+                const course = courseMap.get(node.courseId);
+                if (!course) return null;
+
+                const completed = course.completedVideos;
+                const isSelected = selectedNodeId === node.id;
+                const isConnectingSource = connectingFrom === node.id;
+
+                return (
+                  <div
+                    key={node.id}
+                    onMouseDown={(e) => handleNodeMouseDown(e, node)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (connectingFrom && connectingFrom !== node.id) {
+                        handleConnectClick(node.id);
+                      }
+                    }}
+                    className={cn(
+                      "group/node absolute cursor-grab select-none rounded-xl bg-card shadow-card transition-shadow active:cursor-grabbing",
+                      isSelected && "shadow-workspace ring-2 ring-foreground/30",
+                      isConnectingSource && "shadow-workspace ring-2 ring-primary",
+                      connectingFrom &&
+                        connectingFrom !== node.id &&
+                        "hover:ring-2 hover:ring-primary/40",
+                    )}
+                    style={{
+                      left: node.x,
+                      top: node.y,
+                      width: node.width,
+                      minHeight: node.height,
+                    }}
+                  >
+                    <div className="relative aspect-video w-full overflow-hidden rounded-t-xl border-b border-border/50">
+                      <CourseThumbnail course={course} />
+                      <span className="duration-badge-text absolute bottom-2 right-2 inline-flex h-5 items-center justify-center rounded-sm bg-black/75 px-1.5 font-mono text-[10px] font-medium tabular-nums text-white">
+                        {course.duration}
+                      </span>
+                      <button
                         type="button"
-                        variant={isConnectingSource ? "default" : "secondary"}
-                        size="icon"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleConnectClick(node.id);
+                          handleRemoveNode(node.id);
                         }}
-                        className={cn(
-                          "size-8 rounded-md",
-                          isConnectingSource && "bg-primary text-primary-foreground",
-                        )}
-                        title={
-                          isConnectingSource
-                            ? "Connecting... click target node"
-                            : "Connect to another course"
-                        }
+                        className="absolute right-2 top-2 rounded-md bg-card/90 p-1 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover/node:opacity-100 [@media(hover:none)]:opacity-100"
+                        title="Remove from roadmap"
                       >
-                        <ArrowRight className="size-3.5" />
-                      </Button>
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="p-3.5">
+                      <h3
+                        className="truncate text-sm font-semibold text-foreground"
+                        title={course.title}
+                      >
+                        {course.title}
+                      </h3>
+
+                      <div className="mt-3 h-1 overflow-hidden rounded-sm bg-secondary">
+                        <div
+                          className="h-full bg-foreground/55"
+                          style={{ width: `${course.progress}%` }}
+                        />
+                      </div>
+                      <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>
+                          {completed}/{course.lessons} lessons
+                        </span>
+                        <span className="font-semibold text-foreground/75">{course.progress}%</span>
+                      </div>
+
+                      <div className="mt-3.5 flex items-center gap-2 border-t border-border/50 pt-3">
+                        <Button
+                          asChild
+                          variant="secondary"
+                          size="sm"
+                          className="h-8 flex-1 rounded-md text-xs font-medium"
+                        >
+                          <Link to="/learn/$courseId" params={{ courseId: course.id }}>
+                            <Play className="mr-1 size-3.5 fill-current" />
+                            Study
+                          </Link>
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant={isConnectingSource ? "default" : "secondary"}
+                          size="icon"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleConnectClick(node.id);
+                          }}
+                          className={cn(
+                            "size-8 rounded-md",
+                            isConnectingSource && "bg-primary text-primary-foreground",
+                          )}
+                          title={
+                            isConnectingSource
+                              ? "Connecting... click target node"
+                              : "Connect to another course"
+                          }
+                        >
+                          <ArrowRight className="size-3.5" />
+                        </Button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
 
           {currentRoadmap.nodes.length === 0 && (

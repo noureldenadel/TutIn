@@ -13,8 +13,11 @@ import { toast } from "sonner";
 
 import {
   checkWordSpelling,
-  subscribeSpellCheckerReady,
+  isWordKnownCorrectSync,
+  requestWordSpelling,
+  subscribeSpellCheckerChanged,
   type ContextMenuTargetAnalysis,
+  type SpellingCheckResult,
 } from "@/lib/spellcheck";
 import { cn } from "@/lib/utils";
 
@@ -72,11 +75,23 @@ export function ContextMenuSurface({
   useLayoutEffect(() => {
     const el = menuRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const pad = 8;
-    const clampedLeft = Math.max(pad, Math.min(clientX, window.innerWidth - rect.width - pad));
-    const clampedTop = Math.max(pad, Math.min(clientY, window.innerHeight - rect.height - pad));
-    setPos({ left: clampedLeft, top: clampedTop });
+    const updatePosition = () => {
+      const rect = el.getBoundingClientRect();
+      const pad = 8;
+      const clampedLeft = Math.max(pad, Math.min(clientX, window.innerWidth - rect.width - pad));
+      const clampedTop = Math.max(pad, Math.min(clientY, window.innerHeight - rect.height - pad));
+      setPos((prev) =>
+        prev.left === clampedLeft && prev.top === clampedTop
+          ? prev
+          : { left: clampedLeft, top: clampedTop },
+      );
+    };
+
+    updatePosition();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updatePosition);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [clientX, clientY]);
 
   return (
@@ -112,15 +127,58 @@ export function EditorAndImageMenuSections({
   onClose: () => void;
   showTrailingDivider?: boolean | undefined;
 }) {
-  const [, setDictVersion] = useState(0);
+  const targetWord = analysis.wordMatch?.word ?? null;
+  const [spellState, setSpellState] = useState<{
+    word: string | null;
+    knownMisspelled: boolean;
+    result: SpellingCheckResult | null;
+  }>(() => ({
+    word: targetWord,
+    knownMisspelled: targetWord ? isWordKnownCorrectSync(targetWord) === false : false,
+    result: targetWord ? checkWordSpelling(targetWord) : null,
+  }));
 
   useEffect(() => {
-    if (!analysis.wordMatch) return;
-    return subscribeSpellCheckerReady(() => setDictVersion((v) => v + 1));
-  }, [analysis.wordMatch]);
+    if (!targetWord) {
+      setSpellState({ word: null, knownMisspelled: false, result: null });
+      return;
+    }
 
-  const spellResult = analysis.wordMatch ? checkWordSpelling(analysis.wordMatch.word) : null;
-  const hasSpellingSection = Boolean(analysis.wordMatch && spellResult && !spellResult.isCorrect);
+    let cancelled = false;
+    const syncAndFetch = () => {
+      const cached = checkWordSpelling(targetWord);
+      const knownCorrect = isWordKnownCorrectSync(targetWord);
+      setSpellState({
+        word: targetWord,
+        knownMisspelled: knownCorrect === false,
+        result: cached,
+      });
+      if (!cached) {
+        void requestWordSpelling(targetWord).then((res) => {
+          if (!cancelled) {
+            setSpellState({
+              word: targetWord,
+              knownMisspelled: !res.isCorrect,
+              result: res,
+            });
+          }
+        });
+      }
+    };
+
+    syncAndFetch();
+    const unsubscribe = subscribeSpellCheckerChanged(syncAndFetch);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [targetWord]);
+
+  const spellResult = spellState.word === targetWord ? spellState.result : null;
+  const knownMisspelled = spellState.word === targetWord ? spellState.knownMisspelled : false;
+  const hasSpellingSection = Boolean(
+    analysis.wordMatch && ((spellResult && !spellResult.isCorrect) || knownMisspelled),
+  );
   const hasImageSection = Boolean(analysis.imageSrc);
   const hasSelection = analysis.hasSelection;
   const hasClipboardSection = analysis.isEditable || hasSelection;
@@ -131,9 +189,13 @@ export function EditorAndImageMenuSections({
 
   return (
     <>
-      {hasSpellingSection && analysis.wordMatch && spellResult && (
+      {hasSpellingSection && analysis.wordMatch && (
         <>
-          {spellResult.suggestions.length > 0 ? (
+          {!spellResult ? (
+            <div className="px-2 py-1.5 text-[12px] text-muted-foreground">
+              Loading suggestions…
+            </div>
+          ) : spellResult.suggestions.length > 0 ? (
             spellResult.suggestions.map((suggestion) => (
               <ContextMenuItem
                 key={suggestion}

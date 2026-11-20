@@ -7,12 +7,13 @@ import {
   CanvasContextMenu,
   type CanvasContextMenuTarget,
 } from "@/components/canvas/canvas-context-menu";
-import { CanvasDotGrid } from "@/components/canvas/canvas-dot-grid";
-import { CanvasEdgesLayer } from "@/components/canvas/canvas-edges";
+import { CanvasDotGrid, type CanvasDotGridHandle } from "@/components/canvas/canvas-dot-grid";
+import { CanvasEdgesLayer, type CanvasEdgesHandle } from "@/components/canvas/canvas-edges";
 import { CanvasHud } from "@/components/canvas/canvas-hud";
 import { CanvasInkLayer } from "@/components/canvas/canvas-ink-layer";
 import { CanvasNotesDrawer } from "@/components/canvas/canvas-notes-drawer";
 import type { CanvasToolMode } from "@/components/canvas/canvas-tokens";
+import { normalizeCanvasWheelDelta, useCanvasCamera } from "@/components/canvas/use-canvas-camera";
 import { CanvasSkeleton } from "@/components/ui/skeleton";
 import {
   readAppSettings,
@@ -203,8 +204,8 @@ function isEditableElement(target: EventTarget | null): boolean {
   return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
 }
 
-const CANVAS_CARD_CULL_THRESHOLD = 36;
-const CANVAS_VIEWPORT_OVERSCAN_PX = 700;
+const CANVAS_CARD_CULL_THRESHOLD = 64;
+const CANVAS_VIEWPORT_OVERSCAN_PX = 1200;
 
 const LazyImageLightboxModal = lazy(() =>
   import("@/components/notes/image-lightbox-modal").then((m) => ({
@@ -217,6 +218,10 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   const [lessons, setLessons] = useState<CourseLessonItem[]>(() => getCourseLessons(courseId));
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const worldStageRef = useRef<HTMLDivElement>(null);
+  const dotGridRef = useRef<CanvasDotGridHandle>(null);
+  const edgesLayerRef = useRef<CanvasEdgesHandle>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastNotesRevisionRef = useRef(0);
   const canvasHydratedRef = useRef(false);
@@ -245,14 +250,14 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       const s = readAppSettings();
       setLayoutOptions((prev) =>
         prev.boardLayout === s.canvasBoardLayout &&
-        prev.cardLayout === s.canvasCardLayout &&
-        prev.colorByModule === s.canvasColorByModule
+          prev.cardLayout === s.canvasCardLayout &&
+          prev.colorByModule === s.canvasColorByModule
           ? prev
           : {
-              boardLayout: s.canvasBoardLayout,
-              cardLayout: s.canvasCardLayout,
-              colorByModule: s.canvasColorByModule,
-            },
+            boardLayout: s.canvasBoardLayout,
+            cardLayout: s.canvasCardLayout,
+            colorByModule: s.canvasColorByModule,
+          },
       );
     };
     window.addEventListener(SETTINGS_CHANGED_EVENT, syncLayoutSettings);
@@ -303,6 +308,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     width: typeof window !== "undefined" ? window.innerWidth : 1440,
     height: typeof window !== "undefined" ? window.innerHeight : 900,
   }));
+  const containerSizeRef = useRef(containerSize);
+  containerSizeRef.current = containerSize;
   const [tool, setTool] = useState<CanvasToolMode>("select");
   const [strokeColor, setStrokeColor] = useState<CanvasStrokeColorToken>("ink");
   const [penSize, setPenSize] = useState(5);
@@ -322,7 +329,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   const [hasCanvasClipboard, setHasCanvasClipboard] = useState(() =>
     Boolean(sharedCanvasClipboard),
   );
-  const lastPointerWorldRef = useRef<{ x: number; y: number } | null>(null);
+  const lastPointerClientRef = useRef<{ x: number; y: number } | null>(null);
   const suppressCardClickUntilRef = useRef(0);
   const [marqueeRect, setMarqueeRect] = useState<{
     x: number;
@@ -356,6 +363,38 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   selectedCardIdsRef.current = selectedCardIds;
   const selectedGroupIdsRef = useRef(selectedGroupIds);
   selectedGroupIdsRef.current = selectedGroupIds;
+  const selectedEdgeIdRef = useRef(selectedEdgeId);
+  selectedEdgeIdRef.current = selectedEdgeId;
+  const connectingFromRef = useRef(connectingFrom);
+  connectingFromRef.current = connectingFrom;
+  const lightboxImageRef = useRef(lightboxImage);
+  lightboxImageRef.current = lightboxImage;
+
+  const handleCameraSettle = useCallback((settledViewport: CourseCanvasState["viewport"]) => {
+    const prev = stateRef.current;
+    if (
+      prev.viewport.x === settledViewport.x &&
+      prev.viewport.y === settledViewport.y &&
+      prev.viewport.zoom === settledViewport.zoom
+    ) {
+      return;
+    }
+    const next = { ...prev, viewport: settledViewport };
+    stateRef.current = next;
+    setCanvasState(next);
+  }, []);
+
+  const camera = useCanvasCamera({
+    viewportRef: containerRef,
+    worldStageRef,
+    dotGridRef,
+    edgesLayerRef,
+    zoomTextRef: zoomLabelRef,
+    initialViewport: canvasState.viewport,
+    minZoom: CANVAS_MIN_ZOOM,
+    maxZoom: CANVAS_MAX_ZOOM,
+    onSettle: handleCameraSettle,
+  });
 
   const panGestureRef = useRef<{
     startClientX: number;
@@ -472,16 +511,18 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         const rect = containerRef.current?.getBoundingClientRect();
         const reconciled =
           isFreshCanvas &&
-          rect &&
-          rect.width > 0 &&
-          rect.height > 0 &&
-          (reconciledBase.groups.length > 0 || reconciledBase.cards.length > 0)
+            rect &&
+            rect.width > 0 &&
+            rect.height > 0 &&
+            (reconciledBase.groups.length > 0 || reconciledBase.cards.length > 0)
             ? {
-                ...reconciledBase,
-                viewport: computeFitViewport(reconciledBase, rect.width, rect.height),
-              }
+              ...reconciledBase,
+              viewport: computeFitViewport(reconciledBase, rect.width, rect.height),
+            }
             : reconciledBase;
         lastSavedSnapshotRef.current = reconciled;
+        camera.setImmediateViewport(reconciled.viewport);
+        stateRef.current = reconciled;
         setCanvasState(reconciled);
         canvasHydratedRef.current = true;
         setIsHydrating(false);
@@ -500,7 +541,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       cancelled = true;
       unsubCurr();
     };
-  }, [courseId, resetEditSession]);
+  }, [camera, courseId, resetEditSession]);
 
   // Subscribe to Player note updates & cross-tab updates
   useEffect(() => {
@@ -538,20 +579,17 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
     if (structureDirty) {
       const timer = window.setTimeout(() => {
-        const current = stateRef.current;
+        const current = { ...stateRef.current, viewport: camera.getTargetViewport() };
         saveCourseCanvas(current);
         lastSavedSnapshotRef.current = current;
       }, 180);
       return () => window.clearTimeout(timer);
     }
 
-    const vpTimer = window.setTimeout(() => {
-      const current = stateRef.current;
-      saveCourseViewport(courseId, current.viewport);
-      lastSavedSnapshotRef.current = current;
-    }, 180);
-    return () => window.clearTimeout(vpTimer);
-  }, [canvasState, courseId]);
+    saveCourseViewport(courseId, canvasState.viewport);
+    lastSavedSnapshotRef.current = canvasState;
+    return undefined;
+  }, [camera, canvasState, courseId]);
 
   useEffect(() => {
     const flush = () => {
@@ -584,7 +622,13 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           }
         }
       }
-      const current = stateRef.current;
+      const liveViewport = camera.getTargetViewport();
+      const current =
+        liveViewport.x !== stateRef.current.viewport.x ||
+          liveViewport.y !== stateRef.current.viewport.y ||
+          liveViewport.zoom !== stateRef.current.viewport.zoom
+          ? { ...stateRef.current, viewport: liveViewport }
+          : stateRef.current;
       const saved = lastSavedSnapshotRef.current;
       const structureDirty =
         !saved ||
@@ -593,7 +637,11 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         current.edges !== saved.edges ||
         current.strokes !== saved.strokes ||
         current.dismissedNoteIds !== saved.dismissedNoteIds;
-      const viewportDirty = !saved || current.viewport !== saved.viewport;
+      const viewportDirty =
+        !saved ||
+        current.viewport.x !== saved.viewport.x ||
+        current.viewport.y !== saved.viewport.y ||
+        current.viewport.zoom !== saved.viewport.zoom;
 
       if (structureDirty) {
         saveCourseCanvas(current);
@@ -609,7 +657,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       window.removeEventListener("beforeunload", flush);
       flush();
     };
-  }, [courseId, resetEditSession]);
+  }, [camera, courseId]);
 
   const syncRevertedVideoNoteContents = useCallback(
     (prevCards: CanvasCard[], nextCards: CanvasCard[]) => {
@@ -692,86 +740,60 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     setCanvasState((curr) => ({ ...curr, ...snap }));
   }, [resetEditSession, syncRevertedVideoNoteContents]);
 
-  const screenToWorld = useCallback((clientX: number, clientY: number) => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    const vp = stateRef.current.viewport;
-    if (!rect) return { x: 0, y: 0 };
-    return {
-      x: (clientX - rect.left - vp.x) / vp.zoom,
-      y: (clientY - rect.top - vp.y) / vp.zoom,
-    };
-  }, []);
-
-  const zoomAroundScreenPoint = useCallback(
-    (clientX: number, clientY: number, nextZoom: number) => {
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const clampedZoom = Math.max(CANVAS_MIN_ZOOM, Math.min(CANVAS_MAX_ZOOM, nextZoom));
-      setCanvasState((prev) => {
-        const sx = clientX - rect.left;
-        const sy = clientY - rect.top;
-        const wx = (sx - prev.viewport.x) / prev.viewport.zoom;
-        const wy = (sy - prev.viewport.y) / prev.viewport.zoom;
-        return {
-          ...prev,
-          viewport: {
-            x: sx - wx * clampedZoom,
-            y: sy - wy * clampedZoom,
-            zoom: clampedZoom,
-          },
-        };
-      });
-    },
-    [],
-  );
+  const screenToWorld = camera.screenToWorld;
 
   const centerViewportZoom = useCallback(
     (factor: number) => {
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return;
-      zoomAroundScreenPoint(
+      camera.zoomByFactorAtScreenPoint(
         rect.left + rect.width / 2,
         rect.top + rect.height / 2,
-        stateRef.current.viewport.zoom * factor,
+        factor,
+        { profile: "programmatic" },
       );
     },
-    [zoomAroundScreenPoint],
+    [camera],
   );
 
   const fitToView = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    setCanvasState((prev) => ({
-      ...prev,
-      viewport: computeFitViewport(prev, rect.width, rect.height),
-    }));
-  }, []);
+    camera.flyToViewport(computeFitViewport(stateRef.current, rect.width, rect.height), {
+      profile: "programmatic",
+    });
+  }, [camera]);
 
   const resetZoom100 = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    zoomAroundScreenPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, 1);
-  }, [zoomAroundScreenPoint]);
+    camera.zoomAtScreenPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, 1, {
+      profile: "programmatic",
+    });
+  }, [camera]);
 
-  const focusCard = useCallback((cardId: string) => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    const card = stateRef.current.cards.find((c) => c.id === cardId);
-    if (!rect || !card) return;
-    const targetZoom = Math.max(0.85, Math.min(1.15, stateRef.current.viewport.zoom));
-    const centerX = card.x + card.width / 2;
-    const centerY = card.y + card.height / 2;
-    setCanvasState((prev) => ({
-      ...prev,
-      viewport: {
-        x: rect.width / 2 - centerX * targetZoom,
-        y: rect.height / 2 - centerY * targetZoom,
-        zoom: targetZoom,
-      },
-    }));
-    setSelectedCardIds(new Set([cardId]));
-    setSelectedGroupIds(new Set());
-    setSelectedEdgeId(null);
-  }, []);
+  const focusCard = useCallback(
+    (cardId: string) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      const card = stateRef.current.cards.find((c) => c.id === cardId);
+      if (!rect || !card) return;
+      const targetZoom = Math.max(0.85, Math.min(1.15, camera.getTargetViewport().zoom));
+      const centerX = card.x + card.width / 2;
+      const centerY = card.y + card.height / 2;
+      camera.flyToViewport(
+        {
+          x: rect.width / 2 - centerX * targetZoom,
+          y: rect.height / 2 - centerY * targetZoom,
+          zoom: targetZoom,
+        },
+        { profile: "programmatic" },
+      );
+      setSelectedCardIds(new Set([cardId]));
+      setSelectedGroupIds(new Set());
+      setSelectedEdgeId(null);
+    },
+    [camera],
+  );
 
   const persistCardDraft = useCallback(
     (cardId: string, html: string, { updateLayout }: { updateLayout: boolean }) => {
@@ -998,7 +1020,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   const insertCustomArtboardAt = useCallback(
     (worldX?: number, worldY?: number) => {
       const rect = containerRef.current?.getBoundingClientRect();
-      const vp = stateRef.current.viewport;
+      const vp = camera.getTargetViewport();
       const cx = worldX ?? (rect ? (rect.width / 2 - vp.x) / vp.zoom : 240);
       const cy = worldY ?? (rect ? (rect.height / 2 - vp.y) / vp.zoom : 200);
 
@@ -1027,7 +1049,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       setSelectedEdgeId(null);
       setTool("select");
     },
-    [applyWithUndo],
+    [applyWithUndo, camera],
   );
 
   const insertCustomArtboard = useCallback(() => {
@@ -1041,16 +1063,19 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     ) => {
       commitPendingEdit();
       const rect = containerRef.current?.getBoundingClientRect();
+      let fitVp: CourseCanvasState["viewport"] | null = null;
       applyWithUndo((prev) => {
         const arranged = transform(prev, opts);
-        if (!rect) return arranged;
-        return {
-          ...arranged,
-          viewport: computeFitViewport(arranged, rect.width, rect.height),
-        };
+        if (rect) {
+          fitVp = computeFitViewport(arranged, rect.width, rect.height);
+        }
+        return arranged;
       });
+      if (fitVp) {
+        camera.flyToViewport(fitVp, { profile: "programmatic" });
+      }
     },
-    [applyWithUndo, commitPendingEdit],
+    [applyWithUndo, camera, commitPendingEdit],
   );
 
   const handleChangeBoardLayout = useCallback(
@@ -1147,7 +1172,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         entry.lastAnchor = explicitWorldPos;
         entry.pasteCount = 1;
       } else {
-        const ptr = lastPointerWorldRef.current;
+        const ptrClient = lastPointerClientRef.current;
+        const ptr = ptrClient ? screenToWorld(ptrClient.x, ptrClient.y) : null;
         const margin = 12;
         const pointerOutsideSource =
           ptr !== null &&
@@ -1167,7 +1193,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           entry.pasteCount = step + 1;
         } else {
           const rect = containerRef.current?.getBoundingClientRect();
-          const vp = stateRef.current.viewport;
+          const vp = camera.getTargetViewport();
           let sourceVisible = true;
           let viewCenterX = boundsCenterX;
           let viewCenterY = boundsCenterY;
@@ -1219,7 +1245,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       setSelectedEdgeId(null);
       setTool("select");
     },
-    [applyWithUndo, commitPendingEdit],
+    [applyWithUndo, camera, commitPendingEdit, screenToWorld],
   );
 
   const handleGroupSelectionIntoArtboard = useCallback(
@@ -1283,21 +1309,21 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           .map((c) =>
             c.groupId && groupIdsToRemove.has(c.groupId)
               ? {
-                  ...c,
-                  groupId: null,
-                  membershipState: c.isCanvasOnly
-                    ? ("canvas-only" as const)
-                    : ("detached" as const),
-                }
+                ...c,
+                groupId: null,
+                membershipState: c.isCanvasOnly
+                  ? ("canvas-only" as const)
+                  : ("detached" as const),
+              }
               : c,
           );
         const nextStrokes =
           groupIdsToRemove.size > 0
             ? prev.strokes.map((s) =>
-                s.parentGroupId && groupIdsToRemove.has(s.parentGroupId)
-                  ? { ...s, parentGroupId: null }
-                  : s,
-              )
+              s.parentGroupId && groupIdsToRemove.has(s.parentGroupId)
+                ? { ...s, parentGroupId: null }
+                : s,
+            )
             : prev.strokes;
         const nextDismissed = Array.from(
           new Set([...prev.dismissedNoteIds, ...hiddenVideoNoteIds]),
@@ -1465,11 +1491,11 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           setContextMenu(null);
           return;
         }
-        if (lightboxImage) {
+        if (lightboxImageRef.current) {
           setLightboxImage(null);
           return;
         }
-        if (connectingFrom) {
+        if (connectingFromRef.current) {
           setConnectingFrom(null);
           return;
         }
@@ -1486,15 +1512,19 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
       if (isEditableElement(e.target)) return;
 
+      const curSelectedCards = selectedCardIdsRef.current;
+      const curSelectedGroups = selectedGroupIdsRef.current;
+      const curSelectedEdge = selectedEdgeIdRef.current;
+
       if (
         e.key === "Enter" &&
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
         !e.shiftKey &&
-        selectedCardIds.size === 1
+        curSelectedCards.size === 1
       ) {
-        const [onlyId] = Array.from(selectedCardIds);
+        const [onlyId] = Array.from(curSelectedCards);
         const targetCard = onlyId ? stateRef.current.cards.find((c) => c.id === onlyId) : undefined;
         if (targetCard && targetCard.type !== "image") {
           e.preventDefault();
@@ -1523,18 +1553,18 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       }
 
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedEdgeId) {
+        if (curSelectedEdge) {
           e.preventDefault();
           applyWithUndo((prev) => ({
             ...prev,
-            edges: prev.edges.filter((edge) => edge.id !== selectedEdgeId),
+            edges: prev.edges.filter((edge) => edge.id !== curSelectedEdge),
           }));
           setSelectedEdgeId(null);
           return;
         }
-        if (selectedCardIds.size > 0 || selectedGroupIds.size > 0) {
+        if (curSelectedCards.size > 0 || curSelectedGroups.size > 0) {
           e.preventDefault();
-          deleteSelectionByIds(selectedCardIds, selectedGroupIds);
+          deleteSelectionByIds(curSelectedCards, curSelectedGroups);
           return;
         }
       }
@@ -1590,8 +1620,19 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       setSpacePressed(false);
       altUsedInGestureRef.current = false;
       zoomDragRef.current = null;
+      panGestureRef.current = null;
+      dragSelectionRef.current = null;
+      resizeGestureRef.current = null;
+      marqueeRef.current = null;
+      eraseSweepRef.current = null;
+      camera.setActiveGesture(false);
       setIsZoomDragging(false);
+      setIsPanning(false);
+      setIsDraggingSelection(false);
       setIsDuplicatingDrag(false);
+      setDropTargetGroupId(null);
+      setMarqueeRect(null);
+      setActiveStroke(null);
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -1604,17 +1645,13 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     };
   }, [
     applyWithUndo,
+    camera,
     commitPendingEdit,
-    connectingFrom,
     deleteSelectionByIds,
     fitToView,
     handleRedo,
     handleUndo,
     insertCustomArtboard,
-    lightboxImage,
-    selectedCardIds,
-    selectedEdgeId,
-    selectedGroupIds,
     startEditingCard,
   ]);
 
@@ -1688,7 +1725,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       if ((sameCourseUris && sameCourseUris.length > 0) || pastedFiles.length > 0) {
         e.preventDefault();
         const rect = containerRef.current?.getBoundingClientRect();
-        const vp = stateRef.current.viewport;
+        const vp = camera.getTargetViewport();
         const cx = rect ? (rect.width / 2 - vp.x) / vp.zoom : 240;
         const cy = rect ? (rect.height / 2 - vp.y) / vp.zoom : 200;
 
@@ -1735,18 +1772,19 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       window.removeEventListener("copy", onCopy);
       window.removeEventListener("paste", onPaste);
     };
-  }, [courseId, insertImageFileAt, insertImageMediaUriAt, lightboxImage, pastePayloadToCanvas]);
+  }, [
+    camera,
+    courseId,
+    insertImageFileAt,
+    insertImageMediaUriAt,
+    lightboxImage,
+    pastePayloadToCanvas,
+  ]);
 
-  // Native non-passive wheel listener for responsive zoom (Alt + wheel) and pan
+  // Native non-passive wheel listener routed into the rAF camera controller
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-
-    const normalizeWheelDelta = (delta: number, deltaMode: number, pageSize: number): number => {
-      if (deltaMode === WheelEvent.DOM_DELTA_LINE) return delta * 33;
-      if (deltaMode === WheelEvent.DOM_DELTA_PAGE) return delta * (pageSize || 800);
-      return delta;
-    };
 
     const onWheel = (e: WheelEvent) => {
       if (e.target instanceof Element && e.target.closest('[data-canvas-ui="true"]')) return;
@@ -1755,35 +1793,34 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         setContextMenu(null);
       }
 
-      const normX = normalizeWheelDelta(e.deltaX, e.deltaMode, el.clientWidth);
-      const normY = normalizeWheelDelta(e.deltaY, e.deltaMode, el.clientHeight);
-
       if (e.altKey) {
         altUsedInGestureRef.current = true;
-        // Support Alt + Shift + vertical wheel (reported as deltaX in Chromium)
-        const dominantDelta = Math.abs(normY) >= Math.abs(normX) ? normY : normX;
-        const clampedDelta = Math.max(-240, Math.min(240, dominantDelta));
-        const zoomFactor = Math.exp(-clampedDelta * 0.0022);
-        zoomAroundScreenPoint(e.clientX, e.clientY, stateRef.current.viewport.zoom * zoomFactor);
+        camera.handleZoomWheel(e, containerSizeRef.current);
         return;
       }
 
-      // Ignore Ctrl/Meta + wheel so browser/trackpad pinch never pans the canvas unexpectedly
-      if (e.ctrlKey || e.metaKey) return;
+      if (e.ctrlKey || e.metaKey) {
+        // Support trackpad pinch (synthetic e.ctrlKey without physical Ctrl/Meta key held)
+        // while ignoring physical Ctrl/Cmd + Mouse Wheel scroll.
+        const isPhysicalModifier =
+          camera.isPhysicalCtrlOrMetaPressed() ||
+          e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+          (Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 90 && Math.abs(e.deltaY) % 10 === 0);
+        if (isPhysicalModifier) return;
+        camera.handleZoomWheel(e, containerSizeRef.current);
+        return;
+      }
 
-      setCanvasState((prev) => ({
-        ...prev,
-        viewport: {
-          ...prev.viewport,
-          x: prev.viewport.x - normX,
-          y: prev.viewport.y - normY,
-        },
-      }));
+      const pageW = el.clientWidth || containerSizeRef.current.width;
+      const pageH = el.clientHeight || containerSizeRef.current.height;
+      const normX = normalizeCanvasWheelDelta(e.deltaX, e.deltaMode, pageW);
+      const normY = normalizeCanvasWheelDelta(e.deltaY, e.deltaMode, pageH);
+      camera.panBy(-normX, -normY, { profile: "pinch" });
     };
 
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [zoomAroundScreenPoint]);
+  }, [camera]);
 
   const isInkTool = tool === "pen" || tool === "highlighter" || tool === "eraser";
   const stageInterceptsCards =
@@ -1793,15 +1830,18 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     if (e.target instanceof Element && e.target.closest('[data-canvas-ui="true"]')) return;
     commitPendingEdit();
 
+    const liveViewport = camera.getViewport();
+
     // Alt + Middle button (scroll-wheel drag) -> scrub-zoom around press anchor
     if (e.altKey && e.button === 1) {
       e.preventDefault();
       altUsedInGestureRef.current = true;
       setIsZoomDragging(true);
+      camera.setActiveGesture(true);
       zoomDragRef.current = {
         anchorClientX: e.clientX,
         anchorClientY: e.clientY,
-        startZoom: stateRef.current.viewport.zoom,
+        startZoom: liveViewport.zoom,
       };
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
@@ -1811,11 +1851,12 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     if (e.button === 1 || spacePressed || tool === "pan") {
       e.preventDefault();
       setIsPanning(true);
+      camera.setActiveGesture(true);
       panGestureRef.current = {
         startClientX: e.clientX,
         startClientY: e.clientY,
-        origPanX: canvasState.viewport.x,
-        origPanY: canvasState.viewport.y,
+        origPanX: liveViewport.x,
+        origPanY: liveViewport.y,
       };
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
@@ -1851,7 +1892,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       const snapBefore = snapshotOf(stateRef.current);
-      const radiusWorld = 12 / stateRef.current.viewport.zoom;
+      const radiusWorld = 12 / liveViewport.zoom;
       const survivors = stateRef.current.strokes.filter(
         (s) => !hitTestStroke(s, worldPt.x, worldPt.y, radiusWorld),
       );
@@ -1894,13 +1935,15 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    lastPointerWorldRef.current = screenToWorld(e.clientX, e.clientY);
+    lastPointerClientRef.current = { x: e.clientX, y: e.clientY };
 
     if (zoomDragRef.current) {
       const zoomDrag = zoomDragRef.current;
       const dragDelta = e.clientX - zoomDrag.anchorClientX - (e.clientY - zoomDrag.anchorClientY);
       const nextZoom = zoomDrag.startZoom * Math.exp(dragDelta * 0.005);
-      zoomAroundScreenPoint(zoomDrag.anchorClientX, zoomDrag.anchorClientY, nextZoom);
+      camera.zoomAtScreenPoint(zoomDrag.anchorClientX, zoomDrag.anchorClientY, nextZoom, {
+        animate: false,
+      });
       return;
     }
 
@@ -1908,14 +1951,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       const pan = panGestureRef.current;
       const nextPanX = pan.origPanX + (e.clientX - pan.startClientX);
       const nextPanY = pan.origPanY + (e.clientY - pan.startClientY);
-      setCanvasState((prev) => ({
-        ...prev,
-        viewport: {
-          ...prev.viewport,
-          x: nextPanX,
-          y: nextPanY,
-        },
-      }));
+      camera.panTo(nextPanX, nextPanY, { animate: false });
       return;
     }
 
@@ -1946,7 +1982,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         typeof nativeEv.getCoalescedEvents === "function"
           ? nativeEv.getCoalescedEvents()
           : [nativeEv];
-      const radiusWorld = 12 / stateRef.current.viewport.zoom;
+      const radiusWorld = 12 / camera.getViewport().zoom;
       setCanvasState((prev) => {
         let next = prev.strokes;
         let changed = false;
@@ -2040,40 +2076,40 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         const updatedGroups =
           g.groupOrigPositions.size > 0
             ? prev.groups.map((gr) => {
-                const orig = g.groupOrigPositions.get(gr.id);
-                return orig ? { ...gr, x: orig.x + rdx, y: orig.y + rdy } : gr;
-              })
+              const orig = g.groupOrigPositions.get(gr.id);
+              return orig ? { ...gr, x: orig.x + rdx, y: orig.y + rdy } : gr;
+            })
             : prev.groups;
         const updatedCards =
           g.cardOrigPositions.size > 0
             ? prev.cards.map((c) => {
-                const orig = g.cardOrigPositions.get(c.id);
-                if (!orig) return c;
-                const updated = { ...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
-                if (
-                  g.originKind === "card" &&
-                  c.id === g.primaryId &&
-                  g.groupOrigPositions.size === 0
-                ) {
-                  const target = resolveCardGroupAtDrop(updated, prev.groups);
-                  nextDropGroupId = target?.id ?? null;
-                }
-                return updated;
-              })
+              const orig = g.cardOrigPositions.get(c.id);
+              if (!orig) return c;
+              const updated = { ...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
+              if (
+                g.originKind === "card" &&
+                c.id === g.primaryId &&
+                g.groupOrigPositions.size === 0
+              ) {
+                const target = resolveCardGroupAtDrop(updated, prev.groups);
+                nextDropGroupId = target?.id ?? null;
+              }
+              return updated;
+            })
             : prev.cards;
         const updatedStrokes =
           g.strokeOrigPoints.size > 0
             ? prev.strokes.map((s) => {
-                const origPts = g.strokeOrigPoints.get(s.id);
-                return origPts
-                  ? {
-                      ...s,
-                      points: origPts.map(
-                        ([px, py, pr]) => [px + rdx, py + rdy, pr] as [number, number, number],
-                      ),
-                    }
-                  : s;
-              })
+              const origPts = g.strokeOrigPoints.get(s.id);
+              return origPts
+                ? {
+                  ...s,
+                  points: origPts.map(
+                    ([px, py, pr]) => [px + rdx, py + rdy, pr] as [number, number, number],
+                  ),
+                }
+                : s;
+            })
             : prev.strokes;
         return { ...prev, groups: updatedGroups, cards: updatedCards, strokes: updatedStrokes };
       });
@@ -2187,10 +2223,12 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     if (zoomDragRef.current) {
       zoomDragRef.current = null;
       setIsZoomDragging(false);
+      camera.setActiveGesture(false);
     }
     if (panGestureRef.current) {
       panGestureRef.current = null;
       setIsPanning(false);
+      camera.setActiveGesture(false);
     }
     setIsDraggingSelection(false);
     setIsDuplicatingDrag(false);
@@ -2780,6 +2818,54 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     };
   }, [connectingFrom, visibleCards, collapsedGroupIds]);
 
+  const handleSelectEdge = useCallback((edgeId: string) => {
+    setSelectedEdgeId(edgeId);
+    setSelectedCardIds(new Set());
+    setSelectedGroupIds(new Set());
+  }, []);
+
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      applyWithUndo((prev) => ({
+        ...prev,
+        edges: prev.edges.filter((edge) => edge.id !== edgeId),
+      }));
+      setSelectedEdgeId(null);
+    },
+    [applyWithUndo],
+  );
+
+  const handleContextMenuEdge = useCallback((edgeId: string, ev: React.MouseEvent) => {
+    setSelectedEdgeId(edgeId);
+    setSelectedCardIds(new Set());
+    setSelectedGroupIds(new Set());
+    setContextMenu({
+      kind: "edge",
+      clientX: ev.clientX,
+      clientY: ev.clientY,
+      edgeId,
+    });
+  }, []);
+
+  const handleSelectTool = useCallback((nextTool: CanvasToolMode) => {
+    setTool(nextTool);
+    if (nextTool !== "connect") setConnectingFrom(null);
+  }, []);
+
+  const handleChangeStrokeSize = useCallback(
+    (size: number) => {
+      if (tool === "highlighter") setHighlighterSize(size);
+      else setPenSize(size);
+    },
+    [tool],
+  );
+
+  const handleZoomIn = useCallback(() => centerViewportZoom(1.18), [centerViewportZoom]);
+  const handleZoomOut = useCallback(() => centerViewportZoom(0.84), [centerViewportZoom]);
+  const handleToggleDrawer = useCallback(() => setDrawerOpen((v) => !v), []);
+  const handleTriggerImageUpload = useCallback(() => fileInputRef.current?.click(), []);
+  const handleCloseDrawer = useCallback(() => setDrawerOpen(false), []);
+
   const stageCursor = isZoomDragging
     ? "cursor-ns-resize"
     : isDraggingSelection
@@ -2791,10 +2877,10 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           ? "cursor-grabbing"
           : "cursor-grab"
         : tool === "pen" ||
-            tool === "highlighter" ||
-            tool === "eraser" ||
-            tool === "note" ||
-            tool === "text"
+          tool === "highlighter" ||
+          tool === "eraser" ||
+          tool === "note" ||
+          tool === "text"
           ? "cursor-crosshair"
           : "cursor-default";
 
@@ -2806,7 +2892,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
       onPointerLeave={() => {
-        lastPointerWorldRef.current = null;
+        lastPointerClientRef.current = null;
       }}
       onContextMenu={(e) => {
         if (
@@ -2867,6 +2953,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       )}
     >
       <CanvasDotGrid
+        ref={dotGridRef}
         x={canvasState.viewport.x}
         y={canvasState.viewport.y}
         zoom={canvasState.viewport.zoom}
@@ -2883,7 +2970,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith("image/"));
           if (files.length > 0) {
             const rect = containerRef.current?.getBoundingClientRect();
-            const vp = stateRef.current.viewport;
+            const vp = camera.getTargetViewport();
             const cx = rect ? (rect.width / 2 - vp.x) / vp.zoom : 240;
             const cy = rect ? (rect.height / 2 - vp.y) / vp.zoom : 200;
             files.forEach((file, idx) => {
@@ -2894,15 +2981,10 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         }}
       />
 
-      {/* World Transform Stage */}
+      {/* World Transform Stage (transform & --canvas-zoom managed imperatively by useCanvasCamera) */}
       <div
-        style={
-          {
-            transform: `translate3d(${canvasState.viewport.x}px, ${canvasState.viewport.y}px, 0) scale(${canvasState.viewport.zoom})`,
-            transformOrigin: "0 0",
-            "--canvas-zoom": String(canvasState.viewport.zoom),
-          } as React.CSSProperties
-        }
+        ref={worldStageRef}
+        style={{ transformOrigin: "0 0" }}
         className="pointer-events-none absolute left-0 top-0"
       >
         {/* 1. Artboards (Pointer-Events Disabled While Pan/Draw/Spawn Active) */}
@@ -2931,6 +3013,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
         {/* 2. Arrows Layer */}
         <CanvasEdgesLayer
+          ref={edgesLayerRef}
           edges={canvasState.edges}
           cards={visibleCards}
           zoom={canvasState.viewport.zoom}
@@ -2938,29 +3021,9 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           connectingFrom={connectingFrom}
           connectingSnapTarget={snapConnectTarget}
           interactive={!isInkTool && tool !== "pan"}
-          onSelectEdge={(edgeId) => {
-            setSelectedEdgeId(edgeId);
-            setSelectedCardIds(new Set());
-            setSelectedGroupIds(new Set());
-          }}
-          onDeleteEdge={(edgeId) => {
-            applyWithUndo((prev) => ({
-              ...prev,
-              edges: prev.edges.filter((edge) => edge.id !== edgeId),
-            }));
-            setSelectedEdgeId(null);
-          }}
-          onContextMenuEdge={(edgeId, ev) => {
-            setSelectedEdgeId(edgeId);
-            setSelectedCardIds(new Set());
-            setSelectedGroupIds(new Set());
-            setContextMenu({
-              kind: "edge",
-              clientX: ev.clientX,
-              clientY: ev.clientY,
-              edgeId,
-            });
-          }}
+          onSelectEdge={handleSelectEdge}
+          onDeleteEdge={handleDeleteEdge}
+          onContextMenuEdge={handleContextMenuEdge}
         />
 
         {/* 3. Cards Layer */}
@@ -3048,6 +3111,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         courseId={courseId}
         courseTitle={course.title}
         zoom={canvasState.viewport.zoom}
+        zoomLabelRef={zoomLabelRef}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         drawerOpen={drawerOpen}
@@ -3056,15 +3120,9 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         strokeColor={strokeColor}
         strokeSize={tool === "highlighter" ? highlighterSize : penSize}
         layoutOptions={layoutOptions}
-        onSelectTool={(nextTool) => {
-          setTool(nextTool);
-          if (nextTool !== "connect") setConnectingFrom(null);
-        }}
+        onSelectTool={handleSelectTool}
         onChangeStrokeColor={setStrokeColor}
-        onChangeStrokeSize={(size) => {
-          if (tool === "highlighter") setHighlighterSize(size);
-          else setPenSize(size);
-        }}
+        onChangeStrokeSize={handleChangeStrokeSize}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onChangeBoardLayout={handleChangeBoardLayout}
@@ -3072,12 +3130,12 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         onToggleColorByModule={handleToggleColorByModule}
         onTidyAll={handleTidyAll}
         onResetArrangement={handleResetArrangement}
-        onZoomIn={() => centerViewportZoom(1.18)}
-        onZoomOut={() => centerViewportZoom(0.84)}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
         onResetZoom={resetZoom100}
         onFitToView={fitToView}
-        onToggleDrawer={() => setDrawerOpen((v) => !v)}
-        onTriggerImageUpload={() => fileInputRef.current?.click()}
+        onToggleDrawer={handleToggleDrawer}
+        onTriggerImageUpload={handleTriggerImageUpload}
         onCreateArtboard={insertCustomArtboard}
       />
 
@@ -3090,7 +3148,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         dismissedNoteIds={canvasState.dismissedNoteIds}
         onFocusCard={focusCard}
         onRestoreNote={restoreNoteToCanvas}
-        onClose={() => setDrawerOpen(false)}
+        onClose={handleCloseDrawer}
       />
 
       {/* Right-Click Context Menu */}
@@ -3111,8 +3169,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           canTidyGroup={
             contextMenu.kind === "artboard"
               ? canvasState.cards.some(
-                  (c) => c.groupId !== null && contextMenu.groupIds.includes(c.groupId),
-                )
+                (c) => c.groupId !== null && contextMenu.groupIds.includes(c.groupId),
+              )
               : false
           }
           hasGroups={canvasState.groups.length > 0}

@@ -55,6 +55,7 @@ import {
 import { hydrateInstructorAvatars } from "@/components/layout/instructor-avatar";
 import {
   clearAllSessionUiState,
+  clearCustomDictionaryLocal,
   DEFAULT_APP_SETTINGS,
   DEFAULT_OPENROUTER_MODEL,
   THEME_PRESETS,
@@ -131,7 +132,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { action: "Select or pan tool", keys: "V / H" },
       { action: "Temporary hand pan", keys: "Space + Drag" },
-      { action: "Zoom in or out", keys: "Alt+Scroll / Alt+Middle-Drag" },
+      { action: "Zoom in or out", keys: "Pinch / Alt+Scroll / Alt+Middle-Drag" },
       { action: "Fit entire board to view", keys: "0" },
       { action: "New note or text card", keys: "N / T" },
       { action: "Edit selected card", keys: "Click / Enter" },
@@ -436,6 +437,7 @@ export function SettingsModal({
       }
       keysToRemove.forEach((key) => window.localStorage.removeItem(key));
       clearAllSessionUiState();
+      clearCustomDictionaryLocal();
 
       writeAppSettings(DEFAULT_APP_SETTINGS, { skipServerSync: true });
       setSettings(DEFAULT_APP_SETTINGS);

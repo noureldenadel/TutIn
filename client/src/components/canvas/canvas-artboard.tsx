@@ -160,8 +160,13 @@ export const CanvasArtboard = memo(function CanvasArtboard({
             key={strip.key}
             data-canvas-group-edge={strip.key}
             style={strip.style}
-            onPointerEnter={() => {
-              if (!pointerEventsDisabled) setEdgeHovered(true);
+            onPointerEnter={(e) => {
+              if (
+                !pointerEventsDisabled &&
+                !e.currentTarget.closest('[data-camera-moving="true"]')
+              ) {
+                setEdgeHovered(true);
+              }
             }}
             onPointerLeave={() => setEdgeHovered(false)}
             onPointerDown={handleEdgePointerDown}

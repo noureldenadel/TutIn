@@ -638,8 +638,8 @@ html.theme-transitioning *::after {
   overflow-wrap: break-word;
 }
 
-.note-editor > :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote),
-.note-content > :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote) {
+.note-editor> :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote),
+.note-content> :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote) {
   unicode-bidi: plaintext;
   text-align: start;
 }
@@ -674,8 +674,8 @@ html.theme-transitioning *::after {
   max-height: var(--note-image-max-height, 220px);
 }
 
-.canvas-card-note .note-content > :is(ul:not([data-task-list="true"]), ol) > li > :is(div, p):has(> img),
-.canvas-card-note .note-editor > :is(ul:not([data-task-list="true"]), ol) > li:not([data-md-active="true"]) > :is(div, p):has(> img) {
+.canvas-card-note .note-content> :is(ul:not([data-task-list="true"]), ol)>li> :is(div, p):has(> img),
+.canvas-card-note .note-editor> :is(ul:not([data-task-list="true"]), ol)>li:not([data-md-active="true"])> :is(div, p):has(> img) {
   margin-inline-start: calc(var(--note-list-indent, 1.25em) * -1) !important;
   width: calc(100% + var(--note-list-indent, 1.25em));
 }
@@ -814,8 +814,8 @@ html.theme-transitioning *::after {
   margin: 0.6em 0;
 }
 
-.note-editor li > :is(ul, ol),
-.note-content li > :is(ul, ol) {
+.note-editor li> :is(ul, ol),
+.note-content li> :is(ul, ol) {
   margin: 0.28em 0;
 }
 
@@ -832,13 +832,13 @@ html.theme-transitioning *::after {
   position: relative;
 }
 
-.note-editor ul:not([data-task-list="true"]) > li,
-.note-content ul:not([data-task-list="true"]) > li {
+.note-editor ul:not([data-task-list="true"])>li,
+.note-content ul:not([data-task-list="true"])>li {
   --note-list-indent: 1.25em;
 }
 
-.note-editor ol > li,
-.note-content ol > li {
+.note-editor ol>li,
+.note-content ol>li {
   --note-list-indent: 1.8em;
 }
 
@@ -875,8 +875,8 @@ html.theme-transitioning *::after {
   color: color-mix(in oklab, var(--color-muted-foreground) 78%, transparent);
 }
 
-.note-editor ul:not([data-task-list="true"]) > li:not([data-md-active="true"])::before,
-.note-content ul:not([data-task-list="true"]) > li::before {
+.note-editor ul:not([data-task-list="true"])>li:not([data-md-active="true"])::before,
+.note-content ul:not([data-task-list="true"])>li::before {
   content: "•";
   position: absolute;
   inset-inline-start: 0.25em;
@@ -885,18 +885,18 @@ html.theme-transitioning *::after {
   font-weight: 600;
 }
 
-.note-editor ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) > li:not([data-md-active="true"])::before,
-.note-content ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) > li::before {
+.note-editor ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li:not([data-md-active="true"])::before,
+.note-content ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li::before {
   content: "◦";
 }
 
-.note-editor ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) > li:not([data-md-active="true"])::before,
-.note-content ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) > li::before {
+.note-editor ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li:not([data-md-active="true"])::before,
+.note-content ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li::before {
   content: "▪";
 }
 
-.note-editor ol > li:not([data-md-active="true"])::before,
-.note-content ol > li::before {
+.note-editor ol>li:not([data-md-active="true"])::before,
+.note-content ol>li::before {
   content: counter(list-item) ".";
   position: absolute;
   inset-inline-start: 0;
@@ -906,8 +906,8 @@ html.theme-transitioning *::after {
   font-variant-numeric: tabular-nums;
 }
 
-.note-editor ol > li[data-md-delim=")"]:not([data-md-active="true"])::before,
-.note-content ol > li[data-md-delim=")"]::before {
+.note-editor ol>li[data-md-delim=")"]:not([data-md-active="true"])::before,
+.note-content ol>li[data-md-delim=")"]::before {
   content: counter(list-item) ")";
 }
 
@@ -921,7 +921,7 @@ html.theme-transitioning *::after {
   padding-inline-start: 0;
 }
 
-.note-editor li[data-md-active="true"] > :is(ul, ol) {
+.note-editor li[data-md-active="true"]> :is(ul, ol) {
   padding-inline-start: var(--note-list-indent, 1.25em);
 }
 
@@ -1059,13 +1059,13 @@ html.theme-transitioning *::after {
   margin: 1.45em 0;
 }
 
-.note-editor > hr:first-child,
-.note-content > hr:first-child {
+.note-editor>hr:first-child,
+.note-content>hr:first-child {
   margin-top: 0.75em;
 }
 
-.note-editor > hr:last-child,
-.note-content > hr:last-child {
+.note-editor>hr:last-child,
+.note-content>hr:last-child {
   margin-bottom: 0.75em;
 }
 
@@ -1078,7 +1078,7 @@ html.theme-transitioning *::after {
   border-top-color: color-mix(in oklab, var(--color-primary) 55%, var(--color-border));
 }
 
-.note-editor > p[data-md-hr-active] {
+.note-editor>p[data-md-hr-active] {
   margin: 1em 0;
   color: color-mix(in oklab, var(--color-muted-foreground) 72%, transparent);
   font-family: var(--font-mono);
@@ -1142,6 +1142,12 @@ html.theme-transitioning *::after {
   font-size: 0.92em;
   font-weight: 400;
   color: color-mix(in oklab, var(--color-muted-foreground) 68%, transparent);
+}
+
+::highlight(tutin-spelling-error) {
+  text-decoration: underline wavy var(--destructive);
+  text-decoration-thickness: from-font;
+  text-underline-offset: 2px;
 }
 
 .note-editor a,
@@ -1307,14 +1313,17 @@ html.theme-transitioning *::after {
     opacity: 0;
     transform: translate(-50%, -50%) scale(0.8);
   }
+
   20% {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1.06);
   }
+
   50% {
     opacity: 0.95;
     transform: translate(-50%, -50%) scale(1);
   }
+
   100% {
     opacity: 0;
     transform: translate(-50%, -50%) scale(1.3);
@@ -1326,18 +1335,22 @@ html.theme-transitioning *::after {
     opacity: 0;
     transform: translate(-50%, -50%) scale(0.88);
   }
+
   16% {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1.02);
   }
+
   30% {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
   }
+
   75% {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
   }
+
   100% {
     opacity: 0;
     transform: translate(-50%, -50%) scale(1.06);
@@ -1349,18 +1362,22 @@ html.theme-transitioning *::after {
     opacity: 0;
     transform: translateY(-50%) scale(0.85);
   }
+
   18% {
     opacity: 1;
     transform: translateY(-50%) scale(1.04);
   }
+
   40% {
     opacity: 1;
     transform: translateY(-50%) scale(1);
   }
+
   75% {
     opacity: 1;
     transform: translateY(-50%) scale(1);
   }
+
   100% {
     opacity: 0;
     transform: translateY(-50%) scale(1.08);
@@ -1396,6 +1413,7 @@ html.theme-transitioning *::after {
   0% {
     transform: translate3d(-100%, 0, 0);
   }
+
   100% {
     transform: translate3d(100%, 0, 0);
   }
@@ -1405,6 +1423,7 @@ html.theme-transitioning *::after {
   from {
     opacity: 0;
   }
+
   to {
     opacity: 1;
   }
@@ -1421,12 +1440,10 @@ html.theme-transitioning *::after {
   position: absolute;
   inset: 0;
   transform: translate3d(-100%, 0, 0);
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--skeleton-sheen) 50%,
-    transparent 100%
-  );
+  background-image: linear-gradient(90deg,
+      transparent 0%,
+      var(--skeleton-sheen) 50%,
+      transparent 100%);
   animation: tutin-skeleton-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   will-change: transform;
   pointer-events: none;
@@ -1437,12 +1454,10 @@ html.theme-transitioning *::after {
 }
 
 .skeleton-shimmer-player::after {
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--skeleton-player-sheen) 50%,
-    transparent 100%
-  );
+  background-image: linear-gradient(90deg,
+      transparent 0%,
+      var(--skeleton-player-sheen) 50%,
+      transparent 100%);
 }
 
 /* Anti-flash reveal: prevents 1-frame skeleton flicker on fast (< 90ms) local SQLite reads */
@@ -1454,6 +1469,7 @@ html.theme-transitioning *::after {
   0% {
     background-position: -200% 0;
   }
+
   100% {
     background-position: 200% 0;
   }
@@ -1464,12 +1480,10 @@ html.theme-transitioning *::after {
   min-width: 180px;
   min-height: 112px;
   background-color: var(--skeleton-base);
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--skeleton-sheen) 50%,
-    transparent 100%
-  );
+  background-image: linear-gradient(90deg,
+      transparent 0%,
+      var(--skeleton-sheen) 50%,
+      transparent 100%);
   background-size: 200% 100%;
   animation: tutin-img-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }

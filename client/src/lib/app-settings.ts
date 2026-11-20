@@ -155,6 +155,8 @@ export const SETTINGS_STORAGE_KEY = "tutin_settings";
 export const SETTINGS_CHANGED_EVENT = "tutin:settings_changed";
 export const COURSE_UI_PREFS_STORAGE_KEY = "tutin_course_ui_prefs";
 export const COURSE_UI_PREFS_CHANGED_EVENT = "tutin:course_ui_prefs_changed";
+export const CUSTOM_DICTIONARY_STORAGE_KEY = "tutin_custom_dictionary_v1";
+export const CUSTOM_DICTIONARY_CHANGED_EVENT = "tutin:custom_dictionary_changed";
 export const SESSION_SCROLL_STORAGE_KEY = "tutin_session_scroll";
 export const SESSION_NOTE_DRAFTS_STORAGE_KEY = "tutin_session_note_drafts";
 export const SESSION_FILTERS_STORAGE_KEY = "tutin_session_filters";
@@ -225,6 +227,8 @@ let pendingSyncTimer: number | null = null;
 let pendingSyncSnapshot: AppSettings | null = null;
 let pendingCoursePrefsSyncTimer: number | null = null;
 let pendingCoursePrefsSnapshot: Record<string, CourseUiPrefs> | null = null;
+let pendingCustomDictSyncTimer: number | null = null;
+let pendingCustomDictSnapshot: string[] | null = null;
 let hydrationPromise: Promise<AppSettings> | null = null;
 let pageHideListenerRegistered = false;
 let courseDeletedListenerRegistered = false;
@@ -478,6 +482,25 @@ function flushPendingCoursePrefsSync(): void {
   });
 }
 
+function flushPendingCustomDictSync(): void {
+  if (typeof window === "undefined") return;
+  if (pendingCustomDictSyncTimer !== null) {
+    window.clearTimeout(pendingCustomDictSyncTimer);
+    pendingCustomDictSyncTimer = null;
+  }
+  const snapshot = pendingCustomDictSnapshot;
+  pendingCustomDictSnapshot = null;
+  if (!snapshot) return;
+  void apiRequest("/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    keepalive: true,
+    body: JSON.stringify({
+      customDictionary: snapshot,
+    }),
+  });
+}
+
 function registerLifecycleSyncListeners(): void {
   if (typeof window === "undefined") return;
   if (!pageHideListenerRegistered) {
@@ -485,6 +508,7 @@ function registerLifecycleSyncListeners(): void {
     window.addEventListener("pagehide", () => {
       flushPendingServerSettingsSync();
       flushPendingCoursePrefsSync();
+      flushPendingCustomDictSync();
     });
   }
   if (!courseDeletedListenerRegistered) {
@@ -666,6 +690,80 @@ export function removeCourseUiPrefs(courseId: string): void {
   clearCourseSessionUiState(key);
 }
 
+function sanitizeCustomDictionary(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.replace(/’/g, "'").trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function readCustomDictionary(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_DICTIONARY_STORAGE_KEY);
+    return raw ? sanitizeCustomDictionary(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCustomDictionary(words: string[], options?: { skipServerSync?: boolean }): string[] {
+  const sanitized = sanitizeCustomDictionary(words);
+  if (typeof window === "undefined") return sanitized;
+  try {
+    window.localStorage.setItem(CUSTOM_DICTIONARY_STORAGE_KEY, JSON.stringify(sanitized));
+    window.dispatchEvent(new CustomEvent(CUSTOM_DICTIONARY_CHANGED_EVENT, { detail: sanitized }));
+  } catch {
+    // ignore storage failures
+  }
+  if (!options?.skipServerSync) {
+    pendingCustomDictSnapshot = sanitized;
+    registerLifecycleSyncListeners();
+    if (pendingCustomDictSyncTimer !== null) {
+      window.clearTimeout(pendingCustomDictSyncTimer);
+    }
+    pendingCustomDictSyncTimer = window.setTimeout(() => {
+      flushPendingCustomDictSync();
+    }, 180);
+  }
+  return sanitized;
+}
+
+export function addCustomDictionaryWord(rawWord: string): string[] {
+  const word = rawWord.replace(/’/g, "'").trim();
+  if (!word) return readCustomDictionary();
+  const current = readCustomDictionary();
+  const lower = word.toLowerCase();
+  if (current.some((w) => w.toLowerCase() === lower)) {
+    return current;
+  }
+  return writeCustomDictionary([...current, word]);
+}
+
+export function clearCustomDictionaryLocal(): void {
+  if (pendingCustomDictSyncTimer !== null) {
+    window.clearTimeout(pendingCustomDictSyncTimer);
+    pendingCustomDictSyncTimer = null;
+  }
+  pendingCustomDictSnapshot = null;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(CUSTOM_DICTIONARY_STORAGE_KEY);
+    window.dispatchEvent(new CustomEvent(CUSTOM_DICTIONARY_CHANGED_EVENT, { detail: [] }));
+  } catch {
+    // ignore
+  }
+}
+
 export async function hydrateAppSettingsFromServer(force = false): Promise<AppSettings> {
   if (typeof window === "undefined") return { ...DEFAULT_APP_SETTINGS };
   registerLifecycleSyncListeners();
@@ -811,6 +909,24 @@ export async function hydrateAppSettingsFromServer(force = false): Promise<AppSe
           }
         }
         writeAllCourseUiPrefsMap(mergedCoursePrefs, { skipServerSync: true });
+      }
+
+      if (Array.isArray(serverData["customDictionary"])) {
+        const localWords = readCustomDictionary();
+        const serverWords = sanitizeCustomDictionary(serverData["customDictionary"]);
+        const mergedWords = sanitizeCustomDictionary([...localWords, ...serverWords]);
+        const sameLength =
+          mergedWords.length === localWords.length && mergedWords.length === serverWords.length;
+        if (mergedWords.length !== localWords.length || !sameLength) {
+          writeCustomDictionary(mergedWords, {
+            skipServerSync: mergedWords.length === serverWords.length,
+          });
+        }
+      } else {
+        const localWords = readCustomDictionary();
+        if (localWords.length > 0) {
+          writeCustomDictionary(localWords);
+        }
       }
 
       if (typeof serverData["welcomeSeen"] === "boolean" && serverData["welcomeSeen"]) {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { LocateFixed, Plus, Search, X } from "lucide-react";
 
 import { formatTimestamp, type CourseLessonItem } from "@/lib/course-lessons";
@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 
 type DrawerFilter = "all" | "detached" | "off";
 
-export function CanvasNotesDrawer({
+export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
   open,
   notes,
   cards,
@@ -81,9 +81,6 @@ export function CanvasNotesDrawer({
   return (
     <aside
       data-canvas-ui="true"
-      onPointerDown={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
       className="pointer-events-auto absolute bottom-16 left-2.5 right-2.5 top-14 z-20 flex w-auto flex-col overflow-hidden rounded-xl border border-border/70 bg-card/95 shadow-workspace backdrop-blur-sm animate-in fade-in slide-in-from-right-2 duration-150 sm:bottom-20 sm:left-auto sm:right-4 sm:top-16 sm:w-80 md:bottom-4"
     >
       {/* Header */}
@@ -212,4 +209,4 @@ export function CanvasNotesDrawer({
       </div>
     </aside>
   );
-}
+});

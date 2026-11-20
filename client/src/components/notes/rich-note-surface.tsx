@@ -100,7 +100,12 @@ import {
   inspectAppContextTarget,
   preloadSpellChecker,
   registerEditorContextHooks,
+  supportsCssHighlights,
 } from "@/lib/spellcheck";
+import {
+  registerSpellcheckSurface,
+  type SpellcheckSurfaceController,
+} from "@/lib/spellcheck-highlights";
 import { cn } from "@/lib/utils";
 
 const MAX_CROP_WIDTH = 1200;
@@ -326,6 +331,7 @@ export function RichNoteHtmlContent({
           }
         }}
         onContextMenu={(e) => {
+          if (e.shiftKey) return;
           if (e.currentTarget.closest("[data-canvas-card-id]")) return;
           const analysis = inspectAppContextTarget({
             clientX: e.clientX,
@@ -1054,6 +1060,7 @@ export function RichNoteSurface({
   });
   const suppressClickUntilRef = useRef(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const spellcheckControllerRef = useRef<SpellcheckSurfaceController | null>(null);
 
   const [croppingImage, setCroppingImage] = useState<{
     element: HTMLImageElement;
@@ -1127,6 +1134,7 @@ export function RichNoteSurface({
   const handleInput = useCallback(() => {
     if (editorRef.current) {
       onChangeRef.current(serializeContainerMediaHtml(editorRef.current));
+      spellcheckControllerRef.current?.scheduleScan();
     }
   }, []);
 
@@ -1618,6 +1626,19 @@ export function RichNoteSurface({
     triggerWritingActivity,
     tryPasteSameCourseVaultImages,
   ]);
+
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const controller = registerSpellcheckSurface(ed);
+    spellcheckControllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      if (spellcheckControllerRef.current === controller) {
+        spellcheckControllerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleSelectedImageKeyDown = useCallback(
     (e: KeyboardEvent | React.KeyboardEvent<HTMLDivElement>): boolean => {
@@ -2167,6 +2188,7 @@ export function RichNoteSurface({
     if (!ed) return;
     const handleSelectionChange = () => {
       syncRangeSelectedImages(ed);
+      spellcheckControllerRef.current?.handleSelectionChange();
       if (isSyncingLiveSyntaxRef.current) return;
 
       const sel = window.getSelection();
@@ -2446,6 +2468,7 @@ export function RichNoteSurface({
         data-note-scroll-wrapper="true"
         onClick={handleEditorClick}
         onContextMenu={(e) => {
+          if (e.shiftKey) return;
           if (e.currentTarget.closest("[data-canvas-card-id]")) return;
           e.preventDefault();
           e.stopPropagation();
@@ -2772,7 +2795,7 @@ export function RichNoteSurface({
         <div
           ref={editorRef}
           contentEditable={!croppingImage}
-          spellCheck
+          spellCheck={!supportsCssHighlights()}
           suppressContentEditableWarning
           onBeforeInput={() => {
             const ed = editorRef.current;
@@ -2877,6 +2900,7 @@ export function RichNoteSurface({
                 if (clearAllLiveMarkdownSyntax(ed)) {
                   handleInput();
                 }
+                spellcheckControllerRef.current?.scheduleScan(true);
               }
             }, 150);
           }}

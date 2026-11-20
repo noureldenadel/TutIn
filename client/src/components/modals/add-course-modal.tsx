@@ -7,6 +7,7 @@ import {
   Captions,
   FolderOpen,
   Globe,
+  Info,
   Loader2,
   ShieldCheck,
   Sparkles,
@@ -19,12 +20,13 @@ import {
 import { toast } from "sonner";
 
 import { CourseThumbnail } from "@/components/layout/course-thumbnail";
+import { InstructorAvatar, hydrateInstructorAvatars } from "@/components/layout/instructor-avatar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { readAppSettings } from "@/lib/app-settings";
-import { parseDurationToSeconds } from "@/lib/course-lessons";
 import {
   createCourse,
   fetchCourseById,
@@ -46,7 +48,11 @@ import {
   type ScannedModuleNode,
   type YoutubeImportPreview,
 } from "@/lib/file-system";
-import { formatClockShort, formatDurationLabel } from "@/lib/format";
+import {
+  formatClockShort,
+  formatDurationHoursMinutes,
+  parseHoursMinutesToSeconds,
+} from "@/lib/format";
 import { SUPPORTED_LANGUAGES, normalizeLanguageCode } from "@/lib/languages";
 import { compressImageFileToBlob } from "@/lib/media-store";
 import { cn } from "@/lib/utils";
@@ -57,8 +63,284 @@ const SOURCES: { id: AddCourseSource; label: string }[] = [
   { id: "local", label: "Folder" },
   { id: "youtube", label: "YouTube" },
   { id: "drive", label: "Google Drive" },
-  { id: "link", label: "Direct Link" },
+  { id: "link", label: "External Course" },
 ];
+
+interface ExistingInstructorOption {
+  name: string;
+  lower: string;
+  count: number;
+}
+
+function buildExistingInstructors(courses: Course[]): ExistingInstructorOption[] {
+  const groups = new Map<string, { total: number; variants: Map<string, number> }>();
+  for (const c of courses) {
+    const trimmed = (c.instructor || "").trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    let entry = groups.get(lower);
+    if (!entry) {
+      entry = { total: 0, variants: new Map() };
+      groups.set(lower, entry);
+    }
+    entry.total += 1;
+    entry.variants.set(trimmed, (entry.variants.get(trimmed) ?? 0) + 1);
+  }
+
+  const result: ExistingInstructorOption[] = [];
+  for (const [lower, entry] of groups) {
+    let bestName = "";
+    let bestCount = -1;
+    for (const [variant, count] of entry.variants) {
+      if (count > bestCount || (count === bestCount && variant !== lower && bestName === lower)) {
+        bestName = variant;
+        bestCount = count;
+      }
+    }
+    result.push({ name: bestName, lower, count: entry.total });
+  }
+
+  return result.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+function findKnownInstructorMatch(
+  rawName: string,
+  options: ExistingInstructorOption[],
+): ExistingInstructorOption | null {
+  const trimmed = rawName.trim();
+  if (!trimmed) return null;
+  const lookup = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
+  if (!lookup) return null;
+  return options.find((opt) => opt.lower === lookup.toLowerCase()) ?? null;
+}
+
+function resolveKnownInstructorName(rawName: string, options: ExistingInstructorOption[]): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) return rawName;
+  const lookup = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
+  if (!lookup) return "";
+  const match = findKnownInstructorMatch(lookup, options);
+  return match ? match.name : trimmed.startsWith("@") ? lookup : rawName;
+}
+
+function InstructorFieldLabel({ htmlFor }: { htmlFor: string }) {
+  return (
+    <div className="flex h-4 items-center gap-1">
+      <Label htmlFor={htmlFor} className="text-xs font-medium text-foreground">
+        Instructor
+      </Label>
+      <Tooltip delayDuration={150}>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label="Instructor mention shortcut"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <Info className="size-3" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent
+          side="top"
+          sideOffset={6}
+          className="rounded-md bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-workspace"
+        >
+          Type @ for existing instructors
+        </TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
+
+function InstructorAutocompleteInput({
+  id,
+  value,
+  onChange,
+  options,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: ExistingInstructorOption[];
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const trimmedLeft = value.trimStart();
+  const hasAtTrigger = trimmedLeft.startsWith("@");
+  const atQuery = hasAtTrigger ? trimmedLeft.slice(1).trim().toLowerCase() : "";
+  const exactLookupLower = hasAtTrigger ? atQuery : value.trim().toLowerCase();
+
+  const matchedExisting = useMemo(
+    () =>
+      exactLookupLower ? (options.find((opt) => opt.lower === exactLookupLower) ?? null) : null,
+    [options, exactLookupLower],
+  );
+
+  const filteredOptions = useMemo(() => {
+    if (!hasAtTrigger || options.length === 0) return [];
+    if (!atQuery) return options;
+    const prefixMatches: ExistingInstructorOption[] = [];
+    const substringMatches: ExistingInstructorOption[] = [];
+    for (const opt of options) {
+      if (opt.lower.startsWith(atQuery)) prefixMatches.push(opt);
+      else if (opt.lower.includes(atQuery)) substringMatches.push(opt);
+    }
+    return [...prefixMatches, ...substringMatches];
+  }, [hasAtTrigger, atQuery, options]);
+
+  const isDropdownVisible = menuOpen && hasAtTrigger;
+  const effectiveIdx =
+    highlightedIdx >= 0 && highlightedIdx < filteredOptions.length ? highlightedIdx : -1;
+
+  useEffect(() => {
+    if (!isDropdownVisible || effectiveIdx < 0) return;
+    const target = listRef.current?.children[effectiveIdx] as HTMLElement | undefined;
+    target?.scrollIntoView({ block: "nearest" });
+  }, [effectiveIdx, isDropdownVisible]);
+
+  const commitSelection = (name: string) => {
+    onChange(name);
+    setMenuOpen(false);
+    setHighlightedIdx(-1);
+  };
+
+  return (
+    <div className={cn("relative", isDropdownVisible && "z-30")}>
+      <Input
+        id={id}
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={isDropdownVisible}
+        aria-controls={`${id}-listbox`}
+        aria-activedescendant={
+          isDropdownVisible && effectiveIdx >= 0 ? `${id}-opt-${effectiveIdx}` : undefined
+        }
+        autoComplete="off"
+        value={value}
+        onChange={(e) => {
+          const nextVal = e.target.value;
+          onChange(nextVal);
+          const nextHasAt = nextVal.trimStart().startsWith("@");
+          setMenuOpen(nextHasAt);
+          setHighlightedIdx(nextHasAt ? 0 : -1);
+        }}
+        onFocus={() => {
+          if (hasAtTrigger) {
+            setMenuOpen(true);
+            setHighlightedIdx(filteredOptions.length > 0 ? 0 : -1);
+          }
+        }}
+        onBlur={() => {
+          setMenuOpen(false);
+          setHighlightedIdx(-1);
+          const match = findKnownInstructorMatch(value, options);
+          if (match) {
+            if (match.name !== value) onChange(match.name);
+          } else if (value.trim() === "@") {
+            onChange("");
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            if (!hasAtTrigger || filteredOptions.length === 0) return;
+            e.preventDefault();
+            if (!isDropdownVisible) {
+              setMenuOpen(true);
+              setHighlightedIdx(0);
+            } else {
+              setHighlightedIdx((prev) => (prev + 1) % filteredOptions.length);
+            }
+            return;
+          }
+          if (e.key === "ArrowUp") {
+            if (!hasAtTrigger || filteredOptions.length === 0) return;
+            e.preventDefault();
+            if (!isDropdownVisible) {
+              setMenuOpen(true);
+              setHighlightedIdx(filteredOptions.length - 1);
+            } else {
+              setHighlightedIdx((prev) => (prev <= 0 ? filteredOptions.length - 1 : prev - 1));
+            }
+            return;
+          }
+          if (e.key === "Enter" && isDropdownVisible && effectiveIdx >= 0) {
+            e.preventDefault();
+            const picked = filteredOptions[effectiveIdx];
+            if (picked) commitSelection(picked.name);
+            return;
+          }
+          if (e.key === "Escape" && isDropdownVisible) {
+            e.preventDefault();
+            e.stopPropagation();
+            setMenuOpen(false);
+            setHighlightedIdx(-1);
+          }
+        }}
+        placeholder="Instructor"
+        className="rounded-lg border-0 bg-secondary/75 pr-9 text-sm"
+      />
+      {matchedExisting && (
+        <div
+          className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+          title={`${matchedExisting.name} · ${matchedExisting.count} ${matchedExisting.count === 1 ? "course" : "courses"}`}
+        >
+          <InstructorAvatar name={matchedExisting.name} size="xs" />
+        </div>
+      )}
+      {isDropdownVisible && (
+        <div
+          ref={listRef}
+          id={`${id}-listbox`}
+          role="listbox"
+          className="absolute left-0 right-0 top-[calc(100%+4px)] z-30 max-h-44 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-workspace custom-scrollbar-sm"
+        >
+          {filteredOptions.length === 0 ? (
+            <div className="px-2.5 py-2 text-xs text-muted-foreground">
+              {options.length === 0 ? "No saved instructors yet" : "No matching instructors"}
+            </div>
+          ) : (
+            filteredOptions.map((opt, idx) => {
+              const isHighlighted = idx === effectiveIdx;
+              const isExact = matchedExisting?.lower === opt.lower;
+              return (
+                <button
+                  key={opt.lower}
+                  id={`${id}-opt-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isHighlighted || isExact}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    commitSelection(opt.name);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors",
+                    isHighlighted
+                      ? "bg-accent text-accent-foreground"
+                      : "hover:bg-accent/70 hover:text-accent-foreground",
+                  )}
+                >
+                  <InstructorAvatar name={opt.name} size="xs" />
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                    {opt.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {opt.count}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export interface AddCourseModalProps {
   open: boolean;
@@ -74,6 +356,10 @@ export function AddCourseModal({
   onCourseAdded,
 }: AddCourseModalProps) {
   const { courses: existingCourses } = useCoursesList();
+  const existingInstructors = useMemo(
+    () => buildExistingInstructors(existingCourses),
+    [existingCourses],
+  );
 
   const [source, setSource] = useState<AddCourseSource>(initialSource);
   const [title, setTitle] = useState("");
@@ -82,7 +368,7 @@ export function AddCourseModal({
   const [description, setDescription] = useState("");
   const [url, setUrl] = useState("");
   const [lessons, setLessons] = useState(1);
-  const [duration, setDuration] = useState("1h 00m");
+  const [duration, setDuration] = useState("01:00");
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
   const [thumbnailData, setThumbnailData] = useState<string | null>(null);
@@ -105,6 +391,7 @@ export function AddCourseModal({
   useEffect(() => {
     if (open) {
       setSource(initialSource);
+      void hydrateInstructorAvatars();
     }
   }, [open, initialSource]);
 
@@ -125,7 +412,7 @@ export function AddCourseModal({
     setDescription("");
     setUrl("");
     setLessons(1);
-    setDuration("1h 00m");
+    setDuration("01:00");
     setTags([]);
     setTagInput("");
     setThumbnailData(null);
@@ -146,13 +433,13 @@ export function AddCourseModal({
       const result = await scanCourseFolder(folderPath);
       setScannedLocal(result);
       setTitle(result.title || "");
-      setInstructor(result.instructor || "");
+      setInstructor(resolveKnownInstructorName(result.instructor || "", existingInstructors));
       setLanguage(normalizeLanguageCode(result.language));
       setDescription(result.vaultData?.metadata?.description || "");
       setTags(result.vaultData?.metadata?.tags ?? []);
       setThumbnailData(result.thumbnailData ?? null);
       setLessons(result.totalVideos);
-      setDuration(formatDurationLabel(result.totalDuration));
+      setDuration(formatDurationHoursMinutes(result.totalDuration));
       setRestoreVault(Boolean(result.vaultData));
       const initialExpand: Record<string, boolean> = {};
       if (result.modules[0]) initialExpand[`0:${result.modules[0].title}`] = true;
@@ -194,11 +481,11 @@ export function AddCourseModal({
       const preview = await fetchYoutubeCourseData(url.trim(), googleApiKey);
       setYoutubePreview(preview);
       setTitle(preview.title);
-      setInstructor(preview.instructor);
+      setInstructor(resolveKnownInstructorName(preview.instructor, existingInstructors));
       setThumbnailData(preview.thumbnailData);
       setLessons(preview.videos.length);
       setDuration(
-        preview.totalDuration > 0 ? formatDurationLabel(preview.totalDuration) : "Stream",
+        preview.totalDuration > 0 ? formatDurationHoursMinutes(preview.totalDuration) : "Stream",
       );
       toast.success(`Fetched ${preview.videos.length} YouTube video(s)`);
     } catch (err) {
@@ -225,7 +512,9 @@ export function AddCourseModal({
       if (!title.trim()) setTitle("Google Drive Course");
       setLessons(preview.totalVideos);
       setDuration(
-        preview.totalDuration > 0 ? formatDurationLabel(preview.totalDuration) : "Drive Stream",
+        preview.totalDuration > 0
+          ? formatDurationHoursMinutes(preview.totalDuration)
+          : "Drive Stream",
       );
       toast.success(
         `Found ${preview.totalVideos} videos across ${preview.modules.length} folder(s)`,
@@ -247,7 +536,11 @@ export function AddCourseModal({
       const meta = await fetchExternalPageMetadata(url.trim());
       if (meta.title && !title.trim()) setTitle(meta.title);
       else if (meta.title) setTitle(meta.title);
-      if (meta.author || meta.siteName) setInstructor(meta.author || meta.siteName || "");
+      if (meta.author || meta.siteName) {
+        setInstructor(
+          resolveKnownInstructorName(meta.author || meta.siteName || "", existingInstructors),
+        );
+      }
       if (meta.description) setDescription(meta.description);
       if (meta.image) setThumbnailData(meta.image);
       toast.success("Page metadata fetched");
@@ -278,6 +571,8 @@ export function AddCourseModal({
   };
 
   const handleSubmit = async () => {
+    const resolvedInstructor = resolveKnownInstructorName(instructor.trim(), existingInstructors);
+
     if (source === "local") {
       if (!scannedLocal) {
         toast.error("Scan a course folder before importing");
@@ -288,7 +583,9 @@ export function AddCourseModal({
         const created = await importScannedLocalCourse({
           scanned: scannedLocal,
           title: title.trim() || scannedLocal.title,
-          instructor: instructor.trim() || (scannedLocal.instructor || "").trim(),
+          instructor:
+            resolvedInstructor ||
+            resolveKnownInstructorName((scannedLocal.instructor || "").trim(), existingInstructors),
           language,
           description,
           tags,
@@ -323,7 +620,7 @@ export function AddCourseModal({
           created = await importYoutubeCourse({
             preview: youtubePreview,
             title,
-            instructor,
+            instructor: resolvedInstructor,
             language,
           });
         } else {
@@ -332,13 +629,13 @@ export function AddCourseModal({
             id,
             title: title.trim(),
             sourceType: "youtube",
-            instructor: instructor.trim() || "YouTube",
+            instructor: resolvedInstructor || "YouTube",
             language: normalizeLanguageCode(language),
             courseUrl: url.trim(),
             tags,
             thumbnailData,
             totalVideos: Math.max(1, lessons),
-            totalDuration: parseDurationToSeconds(duration),
+            totalDuration: parseHoursMinutesToSeconds(duration),
           });
           created = await fetchCourseById(id);
         }
@@ -351,7 +648,7 @@ export function AddCourseModal({
         created = await importGoogleDriveCourse({
           preview: drivePreview,
           title,
-          instructor,
+          instructor: resolvedInstructor,
           language,
           courseUrl: url.trim(),
         });
@@ -361,14 +658,14 @@ export function AddCourseModal({
           id,
           title: title.trim(),
           sourceType: "external-link",
-          instructor: instructor.trim(),
+          instructor: resolvedInstructor,
           language: normalizeLanguageCode(language),
           description,
           courseUrl: url.trim(),
           tags,
           thumbnailData,
           totalVideos: Math.max(1, lessons),
-          totalDuration: parseDurationToSeconds(duration),
+          totalDuration: parseHoursMinutesToSeconds(duration),
         });
         created = await fetchCourseById(id);
       }
@@ -406,7 +703,7 @@ export function AddCourseModal({
             <span className="truncate">{mod.title}</span>
           </span>
           <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-            {mod.videos.length} videos • {formatDurationLabel(mod.totalDuration)}
+            {mod.videos.length} videos • {formatDurationHoursMinutes(mod.totalDuration)}
           </span>
         </button>
 
@@ -658,21 +955,20 @@ export function AddCourseModal({
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="space-y-1">
-                        <Label htmlFor="local-inst" className="text-xs font-medium">
-                          Instructor
-                        </Label>
-                        <Input
+                        <InstructorFieldLabel htmlFor="local-inst" />
+                        <InstructorAutocompleteInput
                           id="local-inst"
                           value={instructor}
-                          onChange={(e) => setInstructor(e.target.value)}
-                          placeholder="Instructor"
-                          className="rounded-lg border-0 bg-secondary/75 text-sm"
+                          onChange={setInstructor}
+                          options={existingInstructors}
                         />
                       </div>
                       <div className="space-y-1">
-                        <Label htmlFor="local-lang" className="text-xs font-medium">
-                          Language
-                        </Label>
+                        <div className="flex h-4 items-center">
+                          <Label htmlFor="local-lang" className="text-xs font-medium">
+                            Language
+                          </Label>
+                        </div>
                         <select
                           id="local-lang"
                           value={language}
@@ -698,7 +994,7 @@ export function AddCourseModal({
                     </span>
                     <span className="font-mono text-muted-foreground">
                       {scannedLocal.modules.length} modules · {scannedLocal.totalVideos} videos ·{" "}
-                      {formatDurationLabel(scannedLocal.totalDuration)}
+                      {formatDurationHoursMinutes(scannedLocal.totalDuration)}
                     </span>
                   </div>
                   <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1 custom-scrollbar">
@@ -771,22 +1067,21 @@ export function AddCourseModal({
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="remote-inst" className="text-xs font-medium text-foreground">
-                    Instructor
-                  </Label>
-                  <Input
+                  <InstructorFieldLabel htmlFor="remote-inst" />
+                  <InstructorAutocompleteInput
                     id="remote-inst"
                     value={instructor}
-                    onChange={(e) => setInstructor(e.target.value)}
-                    placeholder="Instructor"
-                    className="rounded-lg border-0 bg-secondary/75 text-sm"
+                    onChange={setInstructor}
+                    options={existingInstructors}
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="remote-lang" className="text-xs font-medium text-foreground">
-                    Language
-                  </Label>
+                  <div className="flex h-4 items-center">
+                    <Label htmlFor="remote-lang" className="text-xs font-medium text-foreground">
+                      Language
+                    </Label>
+                  </div>
                   <select
                     id="remote-lang"
                     value={language}
@@ -825,8 +1120,8 @@ export function AddCourseModal({
                       id="link-duration"
                       value={duration}
                       onChange={(e) => setDuration(e.target.value)}
-                      placeholder="1h 30m"
-                      className="rounded-lg border-0 bg-secondary/75 text-sm"
+                      placeholder="01:30"
+                      className="rounded-lg border-0 bg-secondary/75 font-mono text-sm"
                     />
                   </div>
                 </div>
@@ -920,10 +1215,7 @@ export function AddCourseModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-border/50 bg-card px-4 py-3.5 sm:px-6 sm:py-4">
-          <span className="truncate font-mono text-xs text-muted-foreground">
-            {source === "local" ? "SQLite + .tutin vault" : "SQLite library"}
-          </span>
+        <div className="flex items-center justify-end border-t border-border/50 bg-card px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex items-center gap-2">
             <Button
               type="button"
