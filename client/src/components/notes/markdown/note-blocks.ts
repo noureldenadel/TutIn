@@ -4,6 +4,7 @@ import {
   HR_LINE_REGEX,
   MD_HR_SYNTAX_ATTR,
   MD_SYNTAX_ATTR,
+  cleanTrailingEmptyNodes,
   ensureElementHasBreakIfEmpty,
   getCaretBookmark,
   getClosestBlock,
@@ -14,6 +15,7 @@ import {
   getTextWithoutArtifacts,
   hasOwnInlineContent,
   hasVisibleContent,
+  isCaretAtBlockBoundaryEnd,
   isCaretAtBlockBoundaryStart,
   isCaretAtEndOfScope,
   isCaretAtStartOfScope,
@@ -940,6 +942,250 @@ export function applyMarkdownOnEnter(editor: HTMLElement, shiftKey: boolean): bo
   return false;
 }
 
+function removePrecedingDividerOrEmptyBlock(block: HTMLElement, editor: HTMLElement): boolean {
+  if (block.parentElement !== editor) return false;
+  const prev = block.previousElementSibling as HTMLElement | null;
+  if (!prev) return false;
+  const prevTag = prev.tagName.toLowerCase();
+  if (prevTag !== "hr" && !isEmptyTextBlockElement(prev)) return false;
+  prev.remove();
+  return true;
+}
+
+function getAdjacentBrAtCaret(
+  scope: HTMLElement,
+  range: Range,
+  direction: "prev" | "next",
+): HTMLBRElement | null {
+  const directBrs = Array.from(scope.children).filter(
+    (c): c is HTMLBRElement => c.tagName.toLowerCase() === "br",
+  );
+  if (directBrs.length === 0) return null;
+
+  if (direction === "prev") {
+    let lastBr: HTMLBRElement | null = null;
+    for (const br of directBrs) {
+      const brRange = document.createRange();
+      brRange.setStartAfter(br);
+      brRange.collapse(true);
+      try {
+        if (brRange.compareBoundaryPoints(Range.START_TO_START, range) <= 0) {
+          lastBr = br;
+        }
+      } catch {
+        // ignore cross-tree boundary comparison
+      }
+    }
+    if (!lastBr) return null;
+    if (!lastBr.previousSibling && !hasVisibleContent(scope)) return null;
+    const probe = document.createRange();
+    probe.setStartAfter(lastBr);
+    probe.setEnd(range.startContainer, range.startOffset);
+    if (stripZeroWidth(probe.toString()).length > 0) return null;
+    if (probe.cloneContents().querySelector("img, br, ul, ol")) return null;
+    return lastBr;
+  }
+
+  for (const br of directBrs) {
+    if (br.nextSibling === null) continue;
+    const brRange = document.createRange();
+    brRange.setStartBefore(br);
+    brRange.collapse(true);
+    try {
+      if (brRange.compareBoundaryPoints(Range.START_TO_START, range) < 0) continue;
+    } catch {
+      continue;
+    }
+    const probe = document.createRange();
+    probe.setStart(range.startContainer, range.startOffset);
+    probe.setEndBefore(br);
+    if (stripZeroWidth(probe.toString()).length > 0) return null;
+    if (probe.cloneContents().querySelector("img, br, ul, ol")) return null;
+    return br;
+  }
+  return null;
+}
+
+function placeCaretAtJoinSeam(
+  scope: HTMLElement,
+  prevNode: Node | null,
+  prevLen: number,
+  nextNode: Node | null,
+): void {
+  if (
+    prevNode &&
+    nextNode &&
+    prevNode.nodeType === Node.TEXT_NODE &&
+    nextNode.nodeType === Node.TEXT_NODE &&
+    prevNode.parentNode === scope &&
+    nextNode.parentNode === scope
+  ) {
+    const mergedText = `${prevNode.nodeValue || ""}${nextNode.nodeValue || ""}`;
+    (prevNode as Text).nodeValue = mergedText;
+    nextNode.parentNode?.removeChild(nextNode);
+    placeCaret(prevNode, prevLen);
+    return;
+  }
+  if (prevNode && prevNode.nodeType === Node.TEXT_NODE && prevNode.parentNode === scope) {
+    placeCaret(prevNode, prevNode.nodeValue?.length ?? 0);
+    return;
+  }
+  if (nextNode && nextNode.nodeType === Node.TEXT_NODE && nextNode.parentNode === scope) {
+    placeCaret(nextNode, 0);
+    return;
+  }
+  if (nextNode && nextNode.parentNode === scope) {
+    const idx = Array.prototype.indexOf.call(scope.childNodes, nextNode);
+    placeCaret(scope, Math.max(0, idx));
+    return;
+  }
+  if (prevNode && prevNode.parentNode === scope) {
+    const idx = Array.prototype.indexOf.call(scope.childNodes, prevNode);
+    placeCaret(scope, idx + 1);
+    return;
+  }
+  placeCaretAtEnd(scope);
+}
+
+function removeSoftBreakAtCaret(
+  editor: HTMLElement,
+  scope: HTMLElement,
+  range: Range,
+  direction: "prev" | "next",
+): boolean {
+  const br = getAdjacentBrAtCaret(scope, range, direction);
+  if (!br) return false;
+
+  const isZeroWidthText = (n: Node | null): n is Text =>
+    Boolean(n && n.nodeType === Node.TEXT_NODE && stripZeroWidth(n.nodeValue || "") === "");
+
+  let prev = br.previousSibling;
+  while (isZeroWidthText(prev)) {
+    const toRemove = prev;
+    prev = prev.previousSibling;
+    toRemove.remove();
+  }
+  let next = br.nextSibling;
+  while (isZeroWidthText(next)) {
+    const toRemove = next;
+    next = next.nextSibling;
+    toRemove.remove();
+  }
+
+  br.remove();
+  const prevLen = prev && prev.nodeType === Node.TEXT_NODE ? (prev.nodeValue?.length ?? 0) : 0;
+  ensureElementHasBreakIfEmpty(scope);
+  placeCaretAtJoinSeam(scope, prev, prevLen, next);
+  syncLiveMarkdownSyntax(editor);
+  return true;
+}
+
+/**
+ * Programmatically merges `sourceBlock` into the end of `targetBlock` (or removes `sourceBlock`
+ * if empty) without delegating to Chromium's native `MergeParagraphs`, preventing Blink from
+ * cloning inline `<span>` styles or corrupting `<code>` / inline markdown elements on join.
+ */
+function mergeEditableBlockInto(
+  editor: HTMLElement,
+  targetBlock: HTMLElement,
+  sourceBlock: HTMLElement,
+): boolean {
+  const targetTag = targetBlock.tagName.toLowerCase();
+  if (
+    targetTag === "hr" ||
+    targetTag === "pre" ||
+    targetBlock.hasAttribute("data-note-image-block")
+  ) {
+    if (!hasVisibleContent(sourceBlock)) {
+      sourceBlock.remove();
+      if (targetTag === "pre") {
+        placeCaretAtEnd(getEditableScope(targetBlock));
+        syncLiveMarkdownSyntax(editor);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  const resolvedTarget =
+    targetTag === "ul" || targetTag === "ol"
+      ? resolveFocusTarget(targetBlock, "end")
+      : getEditableScope(targetBlock);
+  const resolvedTargetLi = resolvedTarget.closest("li");
+  const insertBeforeNode =
+    resolvedTarget === resolvedTargetLi
+      ? resolvedTarget.querySelector(":scope > ul, :scope > ol")
+      : null;
+
+  if (!hasVisibleContent(sourceBlock)) {
+    sourceBlock.remove();
+    placeCaretAtEnd(resolvedTarget);
+    syncLiveMarkdownSyntax(editor);
+    return true;
+  }
+
+  // Drop empty sentinel `<br>` and edge `\u200B` anchors on both sides of the seam.
+  if (!hasVisibleContent(resolvedTarget)) {
+    for (const child of Array.from(resolvedTarget.childNodes)) {
+      if (child !== insertBeforeNode && !isInsideMarkdownSyntax(child, resolvedTarget)) {
+        const isTrailingBr =
+          child.nodeType === Node.ELEMENT_NODE && (child as HTMLElement).tagName === "BR";
+        const isZeroWidth =
+          child.nodeType === Node.TEXT_NODE && stripZeroWidth(child.nodeValue || "") === "";
+        if (isTrailingBr || isZeroWidth) {
+          child.parentNode?.removeChild(child);
+        }
+      }
+    }
+  } else {
+    let tail = insertBeforeNode ? insertBeforeNode.previousSibling : resolvedTarget.lastChild;
+    while (
+      tail &&
+      tail.nodeType === Node.TEXT_NODE &&
+      stripZeroWidth(tail.nodeValue || "") === ""
+    ) {
+      const toRemove = tail;
+      tail = tail.previousSibling;
+      toRemove.remove();
+    }
+  }
+
+  sourceBlock.querySelectorAll(`:scope > [${MD_SYNTAX_ATTR}]`).forEach((s) => s.remove());
+  cleanTrailingEmptyNodes(sourceBlock);
+
+  while (
+    sourceBlock.firstChild &&
+    sourceBlock.firstChild.nodeType === Node.TEXT_NODE &&
+    stripZeroWidth(sourceBlock.firstChild.nodeValue || "") === ""
+  ) {
+    sourceBlock.firstChild.remove();
+  }
+  if (
+    sourceBlock.lastChild &&
+    sourceBlock.lastChild.nodeType === Node.ELEMENT_NODE &&
+    (sourceBlock.lastChild as HTMLElement).tagName === "BR" &&
+    sourceBlock.childNodes.length > 1
+  ) {
+    sourceBlock.lastChild.remove();
+  }
+
+  const prevNode = insertBeforeNode ? insertBeforeNode.previousSibling : resolvedTarget.lastChild;
+  const prevLen =
+    prevNode && prevNode.nodeType === Node.TEXT_NODE ? (prevNode.nodeValue?.length ?? 0) : 0;
+
+  const movedNodes = Array.from(sourceBlock.childNodes);
+  const firstMoved = movedNodes[0] ?? null;
+  for (const node of movedNodes) {
+    resolvedTarget.insertBefore(node, insertBeforeNode);
+  }
+  sourceBlock.remove();
+
+  normalizeEmptyBreak(resolvedTarget);
+  placeCaretAtJoinSeam(resolvedTarget, prevNode, prevLen, firstMoved);
+  syncLiveMarkdownSyntax(editor);
+  return true;
+}
+
 export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
   const range = getCollapsedSelectionRange(editor);
   if (!range) return false;
@@ -1000,18 +1246,16 @@ export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
     }
 
     if (openSpan?.contains(range.startContainer)) {
-      if (isCaretAtStartOfScope(openSpan, range)) {
-        const prev = block.previousElementSibling as HTMLElement | null;
-        if (prev && (prev.tagName.toLowerCase() === "hr" || isEmptyTextBlockElement(prev))) {
-          prev.remove();
-          return true;
-        }
+      if (
+        isCaretAtStartOfScope(openSpan, range) &&
+        removePrecedingDividerOrEmptyBlock(block, editor)
+      ) {
+        return true;
       }
       return false;
     }
 
     if (codeEl.contains(range.startContainer) && isCaretAtStartOfScope(codeEl, range)) {
-      const prev = block.previousElementSibling as HTMLElement | null;
       if (!hasVisibleContent(codeEl)) {
         const p = document.createElement("p");
         p.appendChild(document.createElement("br"));
@@ -1020,8 +1264,7 @@ export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
         syncLiveMarkdownSyntax(editor);
         return true;
       }
-      if (prev && (prev.tagName.toLowerCase() === "hr" || isEmptyTextBlockElement(prev))) {
-        prev.remove();
+      if (removePrecedingDividerOrEmptyBlock(block, editor)) {
         return true;
       }
       if (openSpan) {
@@ -1033,6 +1276,11 @@ export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
     }
 
     return false;
+  }
+
+  const scope = getEditableScope(block);
+  if (removeSoftBreakAtCaret(editor, scope, range, "prev")) {
+    return true;
   }
 
   if (!isCaretAtStartOfScope(block, range)) return false;
@@ -1047,13 +1295,8 @@ export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
   }
 
   // Deleting an empty line or divider directly above a block preserves headings, quotes, and inline marks.
-  if (
-    block.parentElement === editor &&
-    prev &&
-    (prev.tagName.toLowerCase() === "hr" || isEmptyTextBlockElement(prev))
-  ) {
+  if (removePrecedingDividerOrEmptyBlock(block, editor)) {
     const syntaxSpan = block.querySelector(":scope > [data-md-syntax]");
-    prev.remove();
     if (syntaxSpan?.firstChild && range.startContainer === block) {
       placeCaret(syntaxSpan.firstChild, 0);
     }
@@ -1078,6 +1321,10 @@ export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
     placeCaretAtStart(p);
     syncLiveMarkdownSyntax(editor);
     return true;
+  }
+
+  if ((tag === "p" || tag === "div") && block.parentElement === editor && prev) {
+    return mergeEditableBlockInto(editor, prev, block);
   }
 
   return false;
@@ -1105,28 +1352,42 @@ export function applyMarkdownOnDelete(editor: HTMLElement): boolean {
       syncLiveMarkdownSyntax(editor);
       return true;
     }
+    return false;
+  }
+
+  const scope = getEditableScope(block);
+  if (removeSoftBreakAtCaret(editor, scope, range, "next")) {
+    return true;
   }
 
   if (block.parentElement !== editor) return false;
-  if (!isCaretAtEndOfScope(getEditableScope(block), range)) return false;
+  if (!isCaretAtBlockBoundaryEnd(block, range)) return false;
 
   const next = block.nextElementSibling as HTMLElement | null;
   if (!next) return false;
 
-  if (next.tagName.toLowerCase() === "hr") {
+  const nextTag = next.tagName.toLowerCase();
+  if (nextTag === "hr") {
     next.remove();
     return true;
   }
 
   // Forward-deleting an empty plain line above a styled block removes only the blank line.
   if ((tag === "p" || tag === "div") && !hasVisibleContent(block)) {
-    const nextTag = next.tagName.toLowerCase();
     if (BLOCK_TAG_SET.has(nextTag) || nextTag === "ul" || nextTag === "ol") {
       block.remove();
       placeCaretAtStart(resolveFocusTarget(next, "start"));
       syncLiveMarkdownSyntax(editor);
       return true;
     }
+  }
+
+  if (
+    (nextTag === "p" || nextTag === "div") &&
+    !next.hasAttribute("data-note-image-block") &&
+    (tag === "p" || tag === "div" || HEADING_TAG_SET.has(tag) || tag === "blockquote")
+  ) {
+    return mergeEditableBlockInto(editor, block, next);
   }
 
   return false;

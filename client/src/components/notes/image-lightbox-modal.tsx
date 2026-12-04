@@ -12,6 +12,7 @@ import { inspectAppContextTarget } from "@/lib/spellcheck";
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
+const MAX_FIT_UPSCALE = 2.5;
 
 function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 1000) / 1000));
@@ -24,18 +25,37 @@ export interface ImageLightboxModalProps {
   onClose: () => void;
 }
 
-export function ImageLightboxModal({
-  src,
-  alt,
-  downloadName = "image.png",
-  onClose,
-}: ImageLightboxModalProps) {
+function deriveImageDownloadName(src: string): string {
+  const dataMatch = /^data:image\/([a-zA-Z0-9+.-]+);/i.exec(src);
+  if (dataMatch) {
+    const subtype = dataMatch[1]!.toLowerCase();
+    const ext = subtype === "jpeg" ? "jpg" : subtype;
+    return `image.${ext}`;
+  }
+  const extMatch = /\.([a-zA-Z0-9]+)(?:[?#].*)?$/i.exec(src);
+  if (extMatch) {
+    return `image.${extMatch[1]!.toLowerCase()}`;
+  }
+  return "image.png";
+}
+
+export function ImageLightboxModal({ src, alt, downloadName, onClose }: ImageLightboxModalProps) {
+  const resolvedDownloadName = downloadName ?? deriveImageDownloadName(src);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [animateTransform, setAnimateTransform] = useState(false);
   const [contextMenu, setContextMenu] = useState<StandaloneContextMenuState | null>(null);
+  const [naturalSize, setNaturalSize] = useState<{
+    src: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth : 1920,
+    height: typeof window !== "undefined" ? window.innerHeight : 1080,
+  }));
   const dragRef = useRef<{
     startX: number;
     startY: number;
@@ -65,6 +85,14 @@ export function ImageLightboxModal({
     setPan({ x: 0, y: 0 });
     setCopied(false);
   }, [src]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -104,6 +132,21 @@ export function ImageLightboxModal({
       toast.error(err instanceof Error ? err.message : "Failed to copy image.");
     }
   };
+
+  const activeNaturalSize = naturalSize?.src === src ? naturalSize : null;
+  const fittedStyle = activeNaturalSize
+    ? (() => {
+        const fitScale = Math.min(
+          (viewport.width * 0.9) / activeNaturalSize.width,
+          (viewport.height * 0.84) / activeNaturalSize.height,
+          MAX_FIT_UPSCALE,
+        );
+        return {
+          width: `${Math.max(1, Math.round(activeNaturalSize.width * fitScale))}px`,
+          height: `${Math.max(1, Math.round(activeNaturalSize.height * fitScale))}px`,
+        };
+      })()
+    : undefined;
 
   return (
     <div
@@ -151,7 +194,7 @@ export function ImageLightboxModal({
 
         <a
           href={src}
-          download={downloadName}
+          download={resolvedDownloadName}
           aria-label="Download image"
           title="Download image"
           className="flex size-10 items-center justify-center rounded-full border border-white/10 bg-zinc-900/85 text-zinc-100 shadow-lg backdrop-blur-md transition-colors hover:bg-zinc-800"
@@ -230,6 +273,13 @@ export function ImageLightboxModal({
           src={src}
           alt={alt}
           draggable={false}
+          style={fittedStyle}
+          onLoad={(e) => {
+            const img = e.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setNaturalSize({ src, width: img.naturalWidth, height: img.naturalHeight });
+            }
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();

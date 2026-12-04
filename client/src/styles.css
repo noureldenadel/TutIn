@@ -71,6 +71,7 @@
   --color-progress-surface: var(--progress-surface);
   --color-progress-track: var(--progress-track);
   --color-progress-foreground: var(--progress-foreground);
+  --color-note-mark-bg: var(--note-mark-bg);
   --color-scrollbar-thumb: var(--scrollbar-thumb);
   --color-scrollbar-thumb-hover: var(--scrollbar-thumb-hover);
   --color-scrollbar-track: var(--scrollbar-track);
@@ -114,7 +115,8 @@
   --scrollbar-thumb: color-mix(in oklab, var(--foreground) 18%, transparent);
   --scrollbar-thumb-hover: color-mix(in oklab, var(--foreground) 38%, transparent);
   --shadow-card: 0 1px 3px 0 oklch(0.2 0.012 258 / 0.07), 0 0 0 1px oklch(0.2 0.012 258 / 0.045);
-  --shadow-workspace: 0 18px 48px oklch(0.2 0.012 258 / 0.11), 0 0 0 1px oklch(0.2 0.012 258 / 0.06);
+  --shadow-workspace:
+    0 18px 48px oklch(0.2 0.012 258 / 0.11), 0 0 0 1px oklch(0.2 0.012 258 / 0.06);
   --shadow-brand: 0 6px 18px oklch(0.2 0.01 258 / 0.16);
   --shadow-status: 0 0 0 4px oklch(0.48 0.012 258 / 0.12);
   --chart-1: oklch(0.56 0.16 278);
@@ -122,6 +124,7 @@
   --chart-3: oklch(0.66 0.16 75);
   --chart-4: oklch(0.6 0.14 155);
   --chart-5: oklch(0.62 0.15 15);
+  --note-mark-bg: oklch(0.91 0.085 90 / 0.62);
   --sidebar: oklch(0.984 0.003 247.858);
   --sidebar-foreground: oklch(0.129 0.042 264.695);
   --sidebar-primary: oklch(0.208 0.042 265.755);
@@ -172,6 +175,7 @@
   --chart-3: oklch(0.76 0.15 75);
   --chart-4: oklch(0.72 0.13 155);
   --chart-5: oklch(0.74 0.14 15);
+  --note-mark-bg: oklch(0.82 0.145 90 / 0.34);
   --sidebar: oklch(0.208 0.042 265.755);
   --sidebar-foreground: oklch(0.984 0.003 247.858);
   --sidebar-primary: oklch(0.488 0.243 264.376);
@@ -618,12 +622,16 @@ html.theme-transitioning *::after {
 
 @utility course-grid {
   background-image:
-    linear-gradient(to right,
+    linear-gradient(
+      to right,
       color-mix(in oklab, var(--course-ink) 14%, transparent) 1px,
-      transparent 1px),
-    linear-gradient(to bottom,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
       color-mix(in oklab, var(--course-ink) 14%, transparent) 1px,
-      transparent 1px);
+      transparent 1px
+    );
   background-size: 28px 28px;
 }
 
@@ -638,8 +646,10 @@ html.theme-transitioning *::after {
   overflow-wrap: break-word;
 }
 
-.note-editor> :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote),
-.note-content> :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote) {
+.note-editor
+  > :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote),
+.note-content
+  > :where(p, div:not([data-note-image-block="true"]), h1, h2, h3, h4, h5, h6, blockquote) {
   unicode-bidi: plaintext;
   text-align: start;
 }
@@ -674,8 +684,16 @@ html.theme-transitioning *::after {
   max-height: var(--note-image-max-height, 220px);
 }
 
-.canvas-card-note .note-content> :is(ul:not([data-task-list="true"]), ol)>li> :is(div, p):has(> img),
-.canvas-card-note .note-editor> :is(ul:not([data-task-list="true"]), ol)>li:not([data-md-active="true"])> :is(div, p):has(> img) {
+.canvas-card-note
+  .note-content
+  > :is(ul:not([data-task-list="true"]), ol)
+  > li
+  > :is(div, p):has(> img),
+.canvas-card-note
+  .note-editor
+  > :is(ul:not([data-task-list="true"]), ol)
+  > li:not([data-md-active="true"])
+  > :is(div, p):has(> img) {
   margin-inline-start: calc(var(--note-list-indent, 1.25em) * -1) !important;
   width: calc(100% + var(--note-list-indent, 1.25em));
 }
@@ -727,47 +745,51 @@ html.theme-transitioning *::after {
   background-color: color-mix(in oklch, var(--color-primary) 28%, transparent);
 }
 
-.note-content>[data-note-image-block="true"]:last-child {
+.note-content > [data-note-image-block="true"]:last-child {
   padding-bottom: 0;
 }
 
-.note-editor> :where(p, div:not([data-note-image-block="true"])),
-.note-content> :where(p, div:not([data-note-image-block="true"])) {
+.note-editor > :where(p, div:not([data-note-image-block="true"])),
+.note-content > :where(p, div:not([data-note-image-block="true"])) {
   margin: var(--note-paragraph-spacing) 0;
   min-height: 1.6em;
 }
 
-.note-editor> :first-child:not(hr),
-.note-content> :first-child:not(hr) {
+.note-editor > :first-child:not(hr),
+.note-content > :first-child:not(hr) {
   margin-top: 0;
 }
 
-.note-editor> :is(h1, h2, h3, h4, h5, h6)+ :is(p, div:not([data-note-image-block="true"]), ul, ol, blockquote, pre),
-.note-content> :is(h1, h2, h3, h4, h5, h6)+ :is(p, div:not([data-note-image-block="true"]), ul, ol, blockquote, pre) {
+.note-editor
+  > :is(h1, h2, h3, h4, h5, h6)
+  + :is(p, div:not([data-note-image-block="true"]), ul, ol, blockquote, pre),
+.note-content
+  > :is(h1, h2, h3, h4, h5, h6)
+  + :is(p, div:not([data-note-image-block="true"]), ul, ol, blockquote, pre) {
   margin-top: 0;
 }
 
-.note-editor> :is(h1, h2, h3, h4, h5, h6)+ :is(h1, h2, h3, h4, h5, h6),
-.note-content> :is(h1, h2, h3, h4, h5, h6)+ :is(h1, h2, h3, h4, h5, h6) {
+.note-editor > :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6),
+.note-content > :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6) {
   margin-top: 0.45em;
 }
 
-.note-editor :where(li, blockquote)> :where(p, div:not([data-note-image-block="true"])),
-.note-content :where(li, blockquote)> :where(p, div:not([data-note-image-block="true"])) {
+.note-editor :where(li, blockquote) > :where(p, div:not([data-note-image-block="true"])),
+.note-content :where(li, blockquote) > :where(p, div:not([data-note-image-block="true"])) {
   margin: 0.3em 0;
 }
 
-.note-editor li> :first-child,
-.note-content li> :first-child,
-.note-editor blockquote> :first-child,
-.note-content blockquote> :first-child {
+.note-editor li > :first-child,
+.note-content li > :first-child,
+.note-editor blockquote > :first-child,
+.note-content blockquote > :first-child {
   margin-top: 0;
 }
 
-.note-editor li> :last-child,
-.note-content li> :last-child,
-.note-editor blockquote> :last-child,
-.note-content blockquote> :last-child {
+.note-editor li > :last-child,
+.note-content li > :last-child,
+.note-editor blockquote > :last-child,
+.note-content blockquote > :last-child {
   margin-bottom: 0;
 }
 
@@ -802,8 +824,8 @@ html.theme-transitioning *::after {
   opacity: 0.96;
 }
 
-.note-content> :last-child:not(hr),
-.note-editor> :last-child:not(hr) {
+.note-content > :last-child:not(hr),
+.note-editor > :last-child:not(hr) {
   margin-bottom: 0;
 }
 
@@ -814,8 +836,8 @@ html.theme-transitioning *::after {
   margin: 0.6em 0;
 }
 
-.note-editor li> :is(ul, ol),
-.note-content li> :is(ul, ol) {
+.note-editor li > :is(ul, ol),
+.note-content li > :is(ul, ol) {
   margin: 0.28em 0;
 }
 
@@ -832,13 +854,13 @@ html.theme-transitioning *::after {
   position: relative;
 }
 
-.note-editor ul:not([data-task-list="true"])>li,
-.note-content ul:not([data-task-list="true"])>li {
+.note-editor ul:not([data-task-list="true"]) > li,
+.note-content ul:not([data-task-list="true"]) > li {
   --note-list-indent: 1.25em;
 }
 
-.note-editor ol>li,
-.note-content ol>li {
+.note-editor ol > li,
+.note-content ol > li {
   --note-list-indent: 1.8em;
 }
 
@@ -849,25 +871,26 @@ html.theme-transitioning *::after {
   letter-spacing: normal;
 }
 
-.note-editor :is([data-md-syntax="heading"], [data-md-syntax="blockquote"], [data-md-syntax="list"]) {
+.note-editor
+  :is([data-md-syntax="heading"], [data-md-syntax="blockquote"], [data-md-syntax="list"]) {
   white-space: pre-wrap;
 }
 
-.note-editor :is(h1, h2, h3, h4, h5, h6)>[data-md-syntax="heading"] {
+.note-editor :is(h1, h2, h3, h4, h5, h6) > [data-md-syntax="heading"] {
   font-size: 1em;
   font-weight: 500;
   color: color-mix(in oklab, var(--color-muted-foreground) 62%, transparent);
 }
 
-.note-editor blockquote>[data-md-syntax="blockquote"],
-.note-editor li>[data-md-syntax="list"] {
+.note-editor blockquote > [data-md-syntax="blockquote"],
+.note-editor li > [data-md-syntax="list"] {
   font-family: var(--font-mono);
   font-weight: 400;
   font-style: normal;
   color: color-mix(in oklab, var(--color-muted-foreground) 66%, transparent);
 }
 
-.note-editor a>[data-md-syntax] {
+.note-editor a > [data-md-syntax] {
   text-decoration: none;
 }
 
@@ -875,8 +898,8 @@ html.theme-transitioning *::after {
   color: color-mix(in oklab, var(--color-muted-foreground) 78%, transparent);
 }
 
-.note-editor ul:not([data-task-list="true"])>li:not([data-md-active="true"])::before,
-.note-content ul:not([data-task-list="true"])>li::before {
+.note-editor ul:not([data-task-list="true"]) > li:not([data-md-active="true"])::before,
+.note-content ul:not([data-task-list="true"]) > li::before {
   content: "•";
   position: absolute;
   inset-inline-start: 0.25em;
@@ -885,18 +908,29 @@ html.theme-transitioning *::after {
   font-weight: 600;
 }
 
-.note-editor ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li:not([data-md-active="true"])::before,
-.note-content ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li::before {
+.note-editor
+  ul:not([data-task-list="true"])
+  ul:not([data-task-list="true"])
+  > li:not([data-md-active="true"])::before,
+.note-content ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) > li::before {
   content: "◦";
 }
 
-.note-editor ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li:not([data-md-active="true"])::before,
-.note-content ul:not([data-task-list="true"]) ul:not([data-task-list="true"]) ul:not([data-task-list="true"])>li::before {
+.note-editor
+  ul:not([data-task-list="true"])
+  ul:not([data-task-list="true"])
+  ul:not([data-task-list="true"])
+  > li:not([data-md-active="true"])::before,
+.note-content
+  ul:not([data-task-list="true"])
+  ul:not([data-task-list="true"])
+  ul:not([data-task-list="true"])
+  > li::before {
   content: "▪";
 }
 
-.note-editor ol>li:not([data-md-active="true"])::before,
-.note-content ol>li::before {
+.note-editor ol > li:not([data-md-active="true"])::before,
+.note-content ol > li::before {
   content: counter(list-item) ".";
   position: absolute;
   inset-inline-start: 0;
@@ -906,8 +940,8 @@ html.theme-transitioning *::after {
   font-variant-numeric: tabular-nums;
 }
 
-.note-editor ol>li[data-md-delim=")"]:not([data-md-active="true"])::before,
-.note-content ol>li[data-md-delim=")"]::before {
+.note-editor ol > li[data-md-delim=")"]:not([data-md-active="true"])::before,
+.note-content ol > li[data-md-delim=")"]::before {
   content: counter(list-item) ")";
 }
 
@@ -921,11 +955,11 @@ html.theme-transitioning *::after {
   padding-inline-start: 0;
 }
 
-.note-editor li[data-md-active="true"]> :is(ul, ol) {
+.note-editor li[data-md-active="true"] > :is(ul, ol) {
   padding-inline-start: var(--note-list-indent, 1.25em);
 }
 
-.note-editor li[data-task="true"][data-md-active="true"]>input[data-task-checkbox="true"] {
+.note-editor li[data-task="true"][data-md-active="true"] > input[data-task-checkbox="true"] {
   display: none;
 }
 
@@ -977,8 +1011,8 @@ html.theme-transitioning *::after {
   transform: rotate(42deg);
 }
 
-.note-editor li[data-checked="true"]>span[data-task-content="true"],
-.note-content li[data-checked="true"]>span[data-task-content="true"] {
+.note-editor li[data-checked="true"] > span[data-task-content="true"],
+.note-content li[data-checked="true"] > span[data-task-content="true"] {
   text-decoration: line-through;
   color: var(--color-muted-foreground);
   opacity: 0.78;
@@ -1059,13 +1093,13 @@ html.theme-transitioning *::after {
   margin: 1.45em 0;
 }
 
-.note-editor>hr:first-child,
-.note-content>hr:first-child {
+.note-editor > hr:first-child,
+.note-content > hr:first-child {
   margin-top: 0.75em;
 }
 
-.note-editor>hr:last-child,
-.note-content>hr:last-child {
+.note-editor > hr:last-child,
+.note-content > hr:last-child {
   margin-bottom: 0.75em;
 }
 
@@ -1078,7 +1112,7 @@ html.theme-transitioning *::after {
   border-top-color: color-mix(in oklab, var(--color-primary) 55%, var(--color-border));
 }
 
-.note-editor>p[data-md-hr-active] {
+.note-editor > p[data-md-hr-active] {
   margin: 1em 0;
   color: color-mix(in oklab, var(--color-muted-foreground) 72%, transparent);
   font-family: var(--font-mono);
@@ -1092,6 +1126,16 @@ html.theme-transitioning *::after {
   padding: 0.15em 0.35em;
   border-radius: 4px;
   color: var(--color-foreground);
+}
+
+.note-editor mark,
+.note-content mark {
+  background-color: var(--note-mark-bg);
+  color: inherit;
+  padding: 0.06em 0.2em;
+  border-radius: 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .note-editor pre,
@@ -1132,11 +1176,11 @@ html.theme-transitioning *::after {
   user-select: none;
 }
 
-.note-editor pre[data-md-active="true"]>code[data-lang]:not([data-lang=""])::before {
+.note-editor pre[data-md-active="true"] > code[data-lang]:not([data-lang=""])::before {
   display: none;
 }
 
-.note-editor pre> :is([data-md-syntax="code-open"], [data-md-syntax="code-close"]) {
+.note-editor pre > :is([data-md-syntax="code-open"], [data-md-syntax="code-close"]) {
   display: block;
   font-family: var(--font-mono);
   font-size: 0.92em;
@@ -1252,15 +1296,17 @@ html.theme-transitioning *::after {
 }
 
 .ai-shimmer-text {
-  background-image: linear-gradient(105deg,
-      color-mix(in oklab, var(--foreground) 48%, transparent) 0%,
-      color-mix(in oklab, var(--foreground) 55%, transparent) 32%,
-      var(--foreground) 44%,
-      var(--primary) 50%,
-      var(--chart-2) 56%,
-      var(--chart-1) 61%,
-      color-mix(in oklab, var(--foreground) 55%, transparent) 69%,
-      color-mix(in oklab, var(--foreground) 48%, transparent) 100%);
+  background-image: linear-gradient(
+    105deg,
+    color-mix(in oklab, var(--foreground) 48%, transparent) 0%,
+    color-mix(in oklab, var(--foreground) 55%, transparent) 32%,
+    var(--foreground) 44%,
+    var(--primary) 50%,
+    var(--chart-2) 56%,
+    var(--chart-1) 61%,
+    color-mix(in oklab, var(--foreground) 55%, transparent) 69%,
+    color-mix(in oklab, var(--foreground) 48%, transparent) 100%
+  );
   background-size: 240% 100%;
   -webkit-background-clip: text;
   background-clip: text;
@@ -1279,14 +1325,16 @@ html.theme-transitioning *::after {
 }
 
 .ai-shimmer-row {
-  background-image: linear-gradient(110deg,
-      color-mix(in oklab, var(--secondary) 85%, transparent) 0%,
-      color-mix(in oklab, var(--secondary) 85%, transparent) 30%,
-      color-mix(in oklab, var(--primary) 22%, var(--secondary)) 45%,
-      color-mix(in oklab, var(--chart-2) 24%, var(--secondary)) 52%,
-      color-mix(in oklab, var(--chart-1) 20%, var(--secondary)) 59%,
-      color-mix(in oklab, var(--secondary) 85%, transparent) 74%,
-      color-mix(in oklab, var(--secondary) 85%, transparent) 100%);
+  background-image: linear-gradient(
+    110deg,
+    color-mix(in oklab, var(--secondary) 85%, transparent) 0%,
+    color-mix(in oklab, var(--secondary) 85%, transparent) 30%,
+    color-mix(in oklab, var(--primary) 22%, var(--secondary)) 45%,
+    color-mix(in oklab, var(--chart-2) 24%, var(--secondary)) 52%,
+    color-mix(in oklab, var(--chart-1) 20%, var(--secondary)) 59%,
+    color-mix(in oklab, var(--secondary) 85%, transparent) 74%,
+    color-mix(in oklab, var(--secondary) 85%, transparent) 100%
+  );
   background-size: 240% 100%;
   animation: tutin-ai-row-sheen 2.2s linear infinite;
 }
@@ -1440,10 +1488,12 @@ html.theme-transitioning *::after {
   position: absolute;
   inset: 0;
   transform: translate3d(-100%, 0, 0);
-  background-image: linear-gradient(90deg,
-      transparent 0%,
-      var(--skeleton-sheen) 50%,
-      transparent 100%);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--skeleton-sheen) 50%,
+    transparent 100%
+  );
   animation: tutin-skeleton-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   will-change: transform;
   pointer-events: none;
@@ -1454,10 +1504,12 @@ html.theme-transitioning *::after {
 }
 
 .skeleton-shimmer-player::after {
-  background-image: linear-gradient(90deg,
-      transparent 0%,
-      var(--skeleton-player-sheen) 50%,
-      transparent 100%);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--skeleton-player-sheen) 50%,
+    transparent 100%
+  );
 }
 
 /* Anti-flash reveal: prevents 1-frame skeleton flicker on fast (< 90ms) local SQLite reads */
@@ -1480,10 +1532,12 @@ html.theme-transitioning *::after {
   min-width: 180px;
   min-height: 112px;
   background-color: var(--skeleton-base);
-  background-image: linear-gradient(90deg,
-      transparent 0%,
-      var(--skeleton-sheen) 50%,
-      transparent 100%);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--skeleton-sheen) 50%,
+    transparent 100%
+  );
   background-size: 200% 100%;
   animation: tutin-img-shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }

@@ -1,10 +1,11 @@
-import { HEADING_TAG_SET, stripLiveSyntaxArtifacts } from "./note-dom";
+import { HEADING_TAG_SET, normalizeListStructure, stripLiveSyntaxArtifacts } from "./note-dom";
 import { getLiBulletMarker, getLiDelimMarker } from "./note-specs";
 
 export function noteHtmlToMarkdown(html: string): string {
   if (!html) return "";
   const doc = new DOMParser().parseFromString(html, "text/html");
   stripLiveSyntaxArtifacts(doc.body);
+  normalizeListStructure(doc.body);
 
   const renderInline = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) {

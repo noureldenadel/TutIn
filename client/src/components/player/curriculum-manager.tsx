@@ -30,12 +30,18 @@ import {
   readCourseUiPrefs,
   updateCourseUiPrefs,
 } from "@/lib/app-settings";
-import { formatTrackDisplayLabel, getLanguageLabel, getOriginLabel } from "@/lib/languages";
+import {
+  formatTrackDisplayLabel,
+  getLanguageLabel,
+  getLanguageName,
+  getOriginLabel,
+} from "@/lib/languages";
 import {
   DUB_UPDATED_EVENT,
   TRANSCRIPT_UPDATED_EVENT,
   cancelAllTranscriptJobs,
   cancelTranscriptJob,
+  deleteDubTrack,
   deleteSubtitleTrack,
   setSubtitleTrackMaster,
   setSubtitleTrackSource,
@@ -46,6 +52,12 @@ import {
   type TranscriptModalLessonItem,
 } from "@/components/modals/transcript-translate-modal";
 import { AiJobTraceCard } from "@/components/shared/ai-job-trace";
+import {
+  TrackMetaInfoTooltip,
+  TrackMetaTooltip,
+  buildDubMetaRows,
+  buildSubtitleMetaRows,
+} from "@/components/shared/track-meta-tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -389,7 +401,7 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
         .map((s) => s.lang)
         .filter((l): l is string => typeof l === "string" && l.length > 0),
       dubLanguages: (lesson.dubbedTracks ?? [])
-        .map((t) => (typeof t["language"] === "string" ? t["language"] : null))
+        .map((t) => t.language || t.lang)
         .filter((l): l is string => Boolean(l)),
       hasTranscript: lesson.subtitleSources.length > 0,
     }),
@@ -435,11 +447,21 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
 
   const handleDeleteTrack = async (videoId: string, trackId: string) => {
     try {
-      await deleteSubtitleTrack(videoId, trackId);
+      await deleteSubtitleTrack(videoId, trackId, String(course.id));
       await loadCurriculum(true);
       toast.success("Subtitle track removed");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to remove track");
+    }
+  };
+
+  const handleDeleteDubTrack = async (videoId: string, lang: string) => {
+    try {
+      await deleteDubTrack(videoId, lang, String(course.id));
+      await loadCurriculum(true);
+      toast.success("Dub track removed");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to remove dub track");
     }
   };
 
@@ -1015,6 +1037,10 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                         const globalIdx = globalIndexByLessonId.get(lesson.lessonId) ?? 0;
                         const secs = getLessonDurationSeconds(lesson);
                         const captionCount = lesson.subtitleSources?.length ?? 0;
+                        const dubTracks = (lesson.dubbedTracks ?? []).filter((t) =>
+                          Boolean(t.language || t.lang),
+                        );
+                        const dubCount = dubTracks.length;
                         const lessonJob = jobsMap[lesson.lessonId];
                         const isJobActive =
                           lessonJob &&
@@ -1185,7 +1211,7 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                                 </div>
                               )}
 
-                              {captionCount > 0 && (
+                              {(captionCount > 0 || dubCount > 0) && (
                                 <div className="hidden items-center gap-1 sm:flex">
                                   {lesson.subtitleSources.slice(0, 4).map((src) => {
                                     const originShort = getOriginLabel(src.origin, src.version);
@@ -1195,28 +1221,62 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                                       lesson.subtitleSources[0];
                                     const isSource = effectiveSource === src;
                                     return (
-                                      <Badge
+                                      <TrackMetaTooltip
                                         key={src.id || `${src.lang}-${src.fileName ?? ""}`}
-                                        variant="secondary"
-                                        title={`${formatTrackDisplayLabel(src)}${isSource ? " (Source)" : ""}`}
-                                        className={cn(
-                                          "px-1.5 py-0 text-[10px]",
-                                          lesson.subtitleSources.length > 1 &&
-                                            isSource &&
-                                            "ring-1 ring-primary/40",
-                                        )}
+                                        rows={buildSubtitleMetaRows(src)}
+                                        title={`${formatTrackDisplayLabel(src)}${isSource ? " · Source" : ""}`}
+                                        side="top"
                                       >
-                                        <span className="uppercase">{src.lang}</span>
-                                        <span className="mx-0.5 opacity-60">·</span>
-                                        <span className="font-normal opacity-85">
-                                          {originShort}
+                                        <span className="inline-flex">
+                                          <Badge
+                                            variant="secondary"
+                                            className={cn(
+                                              "px-1.5 py-0 text-[10px]",
+                                              lesson.subtitleSources.length > 1 &&
+                                                isSource &&
+                                                "ring-1 ring-primary/40",
+                                            )}
+                                          >
+                                            <span className="uppercase">{src.lang}</span>
+                                            <span className="mx-0.5 opacity-60">·</span>
+                                            <span className="font-normal opacity-85">
+                                              {originShort}
+                                            </span>
+                                          </Badge>
                                         </span>
-                                      </Badge>
+                                      </TrackMetaTooltip>
                                     );
                                   })}
                                   {captionCount > 4 && (
                                     <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
                                       +{captionCount - 4}
+                                    </Badge>
+                                  )}
+                                  {dubTracks.slice(0, 2).map((dub) => {
+                                    const lang = (dub.language || dub.lang || "").toLowerCase();
+                                    return (
+                                      <TrackMetaTooltip
+                                        key={`dub-${lang}`}
+                                        rows={buildDubMetaRows(lang, dub)}
+                                        title={`${getLanguageName(lang)} · Dub`}
+                                        side="top"
+                                      >
+                                        <span className="inline-flex">
+                                          <Badge
+                                            variant="secondary"
+                                            className="px-1.5 py-0 text-[10px]"
+                                          >
+                                            <span className="uppercase">{lang}</span>
+                                            <span className="mx-0.5 opacity-60">·</span>
+                                            <span className="font-normal opacity-85">Dub</span>
+                                          </Badge>
+                                        </span>
+                                      </TrackMetaTooltip>
+                                    );
+                                  })}
+                                  {dubCount > 2 && (
+                                    <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                                      +{dubCount - 2}
                                     </Badge>
                                   )}
                                 </div>
@@ -1263,7 +1323,7 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                                       aria-label="Subtitles & AI"
                                       className={cn(
                                         "size-7 text-muted-foreground",
-                                        captionCount > 0 && "text-primary",
+                                        (captionCount > 0 || dubCount > 0) && "text-primary",
                                       )}
                                     >
                                       {uploadingCaptionId === lesson.lessonId ? (
@@ -1275,12 +1335,12 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent
                                     align="end"
-                                    className="w-64 rounded-lg p-1.5"
+                                    className="w-72 rounded-lg p-1.5"
                                   >
                                     {lesson.subtitleSources.length > 0 && (
                                       <>
                                         <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
-                                          Tracks
+                                          Subtitles
                                         </p>
                                         {lesson.subtitleSources.map((src) => {
                                           const trackId =
@@ -1302,7 +1362,7 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                                                   </span>
                                                 </div>
                                               </div>
-                                              <div className="flex shrink-0 items-center gap-1">
+                                              <div className="flex shrink-0 items-center gap-0.5">
                                                 {src.is_master ? (
                                                   <span className="rounded-sm bg-chart-4/15 px-1.5 py-0.5 text-[10px] font-semibold text-chart-4">
                                                     Master
@@ -1341,6 +1401,11 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                                                     Source
                                                   </button>
                                                 )}
+                                                <TrackMetaInfoTooltip
+                                                  rows={buildSubtitleMetaRows(src)}
+                                                  side="left"
+                                                  compact
+                                                />
                                                 <button
                                                   type="button"
                                                   onClick={() =>
@@ -1356,8 +1421,61 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
                                             </div>
                                           );
                                         })}
-                                        <DropdownMenuSeparator />
                                       </>
+                                    )}
+                                    {dubCount > 0 && (
+                                      <>
+                                        <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                                          Dubs
+                                        </p>
+                                        {dubTracks.map((dub) => {
+                                          const lang = (
+                                            dub.language ||
+                                            dub.lang ||
+                                            ""
+                                          ).toLowerCase();
+                                          return (
+                                            <div
+                                              key={`dub-row-${lang}`}
+                                              className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-secondary/60"
+                                            >
+                                              <div className="min-w-0 flex-1">
+                                                <div className="flex items-center gap-1.5 truncate font-medium text-foreground">
+                                                  <span className="truncate">
+                                                    {getLanguageName(lang)} · Dub
+                                                  </span>
+                                                  {dub.engine && (
+                                                    <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                                      {dub.engine === "clone" ? "Cloned" : "Neural"}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              <div className="flex shrink-0 items-center gap-0.5">
+                                                <TrackMetaInfoTooltip
+                                                  rows={buildDubMetaRows(lang, dub)}
+                                                  side="left"
+                                                  compact
+                                                />
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    void handleDeleteDubTrack(lesson.lessonId, lang)
+                                                  }
+                                                  title="Delete dub track"
+                                                  aria-label="Delete dub track"
+                                                  className="rounded p-1 text-muted-foreground/75 transition-colors hover:bg-destructive/15 hover:text-destructive"
+                                                >
+                                                  <Trash2 className="size-3.5" />
+                                                </button>
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </>
+                                    )}
+                                    {(lesson.subtitleSources.length > 0 || dubCount > 0) && (
+                                      <DropdownMenuSeparator />
                                     )}
                                     {isJobActive && lessonJob && (
                                       <>

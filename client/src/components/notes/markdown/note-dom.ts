@@ -79,6 +79,8 @@ export const HR_LINE_REGEX = /^(?:-{3,}|\*{3,}|_{3,})$/;
 export interface CaretBookmark {
   path: number[];
   offset: number;
+  focusPath?: number[];
+  focusOffset?: number;
 }
 
 export function sanitizeHttpUrl(rawUrl: string): string | null {
@@ -251,6 +253,424 @@ export function getTopLevelBoundarySibling(
   return (
     direction === "prev" ? curr.previousElementSibling : curr.nextElementSibling
   ) as HTMLElement | null;
+}
+
+function getOrphanListKind(li: HTMLElement): "task" | "ol" | "ul" {
+  if (
+    li.hasAttribute("data-task") ||
+    Boolean(
+      li.querySelector(
+        ':scope > input[type="checkbox"][data-task-checkbox], :scope > input[type="checkbox"]',
+      ),
+    )
+  ) {
+    return "task";
+  }
+  if (li.hasAttribute(MD_DELIM_ATTR)) {
+    return "ol";
+  }
+  return "ul";
+}
+
+function getListElementKind(list: HTMLElement): "task" | "ol" | "ul" {
+  if (list.tagName.toLowerCase() === "ol") return "ol";
+  return list.hasAttribute("data-task-list") ? "task" : "ul";
+}
+
+function createListContainerForKind(kind: "task" | "ol" | "ul"): HTMLElement {
+  if (kind === "ol") return document.createElement("ol");
+  const ul = document.createElement("ul");
+  if (kind === "task") {
+    ul.setAttribute("data-task-list", "true");
+  }
+  return ul;
+}
+
+function isIgnorableListWhitespace(node: Node): boolean {
+  return (
+    node.nodeType === Node.TEXT_NODE &&
+    stripZeroWidth((node.nodeValue || "").replace(/\u00A0/g, " ")).trim() === ""
+  );
+}
+
+function ensureTaskItemStructure(li: HTMLElement): boolean {
+  const input = li.querySelector(':scope > input[type="checkbox"]') as HTMLInputElement | null;
+  const isTask = li.hasAttribute("data-task") || Boolean(input);
+  if (!isTask) return false;
+
+  let mutated = false;
+  const checked =
+    li.getAttribute("data-checked") === "true" ||
+    Boolean(input?.checked || input?.hasAttribute("checked"));
+
+  if (li.getAttribute("data-task") !== "true") {
+    li.setAttribute("data-task", "true");
+    mutated = true;
+  }
+  if (li.getAttribute("data-checked") !== String(checked)) {
+    li.setAttribute("data-checked", String(checked));
+    mutated = true;
+  }
+
+  let contentSpan = getTaskContentSpan(li);
+  if (!contentSpan) {
+    contentSpan = document.createElement("span");
+    contentSpan.setAttribute("data-task-content", "true");
+    const firstNested = li.querySelector(":scope > ul, :scope > ol");
+    const movable: Node[] = [];
+    for (const child of Array.from(li.childNodes)) {
+      if (child === input) continue;
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as HTMLElement;
+        const cTag = el.tagName.toLowerCase();
+        if (cTag === "ul" || cTag === "ol" || el.hasAttribute(MD_SYNTAX_ATTR)) continue;
+      }
+      movable.push(child);
+    }
+    for (const child of movable) {
+      contentSpan.appendChild(child);
+    }
+    normalizeEmptyBreak(contentSpan);
+    li.insertBefore(contentSpan, firstNested);
+    mutated = true;
+  }
+
+  if (!input) {
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.setAttribute("data-task-checkbox", "true");
+    checkbox.contentEditable = "false";
+    checkbox.checked = checked;
+    if (checked) checkbox.setAttribute("checked", "");
+    li.insertBefore(checkbox, contentSpan);
+    mutated = true;
+  } else {
+    if (input.getAttribute("data-task-checkbox") !== "true") {
+      input.setAttribute("data-task-checkbox", "true");
+      mutated = true;
+    }
+    if (input.getAttribute("contenteditable") !== "false") {
+      input.contentEditable = "false";
+      mutated = true;
+    }
+    if (input.checked !== checked) {
+      input.checked = checked;
+      mutated = true;
+    }
+    if (checked && !input.hasAttribute("checked")) {
+      input.setAttribute("checked", "");
+      mutated = true;
+    } else if (!checked && input.hasAttribute("checked")) {
+      input.removeAttribute("checked");
+      mutated = true;
+    }
+    if (input.nextElementSibling !== contentSpan && li.contains(contentSpan)) {
+      li.insertBefore(input, contentSpan);
+      mutated = true;
+    }
+  }
+
+  return mutated;
+}
+
+function liftListsFromTextBlock(
+  block: HTMLElement,
+  selectionEndpoints?: { anchorNode: Node | null; focusNode: Node | null },
+): boolean {
+  const parent = block.parentNode;
+  if (!parent) return false;
+
+  const isEndpointInNodes = (nodes: Node[]): boolean => {
+    if (!selectionEndpoints) return false;
+    const { anchorNode, focusNode } = selectionEndpoints;
+    return nodes.some(
+      (n) => (anchorNode && n.contains(anchorNode)) || (focusNode && n.contains(focusNode)),
+    );
+  };
+
+  const out: Node[] = [];
+  let pendingInline: Node[] = [];
+
+  const flushInline = () => {
+    if (pendingInline.length === 0) return;
+    const hasSignificant =
+      isEndpointInNodes(pendingInline) ||
+      pendingInline.some((n) => {
+        if (n.nodeType === Node.TEXT_NODE) {
+          return stripZeroWidth((n.nodeValue || "").replace(/\u00A0/g, " ")).trim().length > 0;
+        }
+        if (n.nodeType !== Node.ELEMENT_NODE) return false;
+        const el = n as HTMLElement;
+        return el.tagName.toLowerCase() !== "br" || hasVisibleContent(el);
+      });
+    if (hasSignificant) {
+      const shell = block.cloneNode(false) as HTMLElement;
+      shell.removeAttribute(NOTE_IMAGE_TAIL_ATTR);
+      for (const n of pendingInline) shell.appendChild(n);
+      out.push(shell);
+    } else {
+      for (const n of pendingInline) n.parentNode?.removeChild(n);
+    }
+    pendingInline = [];
+  };
+
+  const visitChildren = (node: Node) => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as HTMLElement;
+        const tag = el.tagName.toLowerCase();
+        if (tag === "ul" || tag === "ol" || tag === "li") {
+          flushInline();
+          out.push(el);
+          continue;
+        }
+        if (el.querySelector("ul, ol, li")) {
+          visitChildren(el);
+          el.remove();
+          continue;
+        }
+      }
+      pendingInline.push(child);
+    }
+  };
+
+  visitChildren(block);
+  flushInline();
+
+  const frag = document.createDocumentFragment();
+  for (const n of out) frag.appendChild(n);
+  block.replaceWith(frag);
+  return true;
+}
+
+/**
+ * Repairs invalid list DOM invariants (orphan `<li>` nodes outside `<ul>`/`<ol>`, lists trapped
+ * inside `<p>`/`<h1..h6>`, bare nested lists inside `<ul>`/`<ol>`, missing task checkboxes/spans,
+ * and empty list shells) across clipboard, stored HTML, export, and live editing pipelines.
+ */
+export function normalizeListStructure(
+  container: HTMLElement,
+  options?: { preserveSelection?: boolean; mergeAdjacent?: boolean },
+): boolean {
+  const sel =
+    options?.preserveSelection && typeof window !== "undefined" ? window.getSelection() : null;
+  const savedSel =
+    sel &&
+    sel.rangeCount > 0 &&
+    (container.contains(sel.anchorNode) || container.contains(sel.focusNode))
+      ? {
+          anchorNode: sel.anchorNode,
+          anchorOffset: sel.anchorOffset,
+          focusNode: sel.focusNode,
+          focusOffset: sel.focusOffset,
+        }
+      : null;
+
+  let mutated = false;
+
+  // 1. Lift any list / list item trapped inside `<p>` or heading elements (never inside `<pre>`).
+  for (const block of Array.from(container.querySelectorAll("p, h1, h2, h3, h4, h5, h6"))) {
+    if (!block.isConnected || block.closest("pre")) continue;
+    const htmlBlock = block as HTMLElement;
+    if (!htmlBlock.querySelector("ul, ol, li")) continue;
+    if (liftListsFromTextBlock(htmlBlock, savedSel ?? undefined)) {
+      mutated = true;
+    }
+  }
+
+  // 2. Wrap contiguous runs of orphan `<li>` elements bottom-up in non-list parents.
+  const orphanParents: HTMLElement[] = [];
+  const seenParents = new Set<HTMLElement>();
+  const allOrphanLis = Array.from(container.querySelectorAll("li")).filter((li) => {
+    if (li.closest("pre")) return false;
+    const parent = li.parentElement;
+    if (!parent) return false;
+    const pTag = parent.tagName.toLowerCase();
+    return pTag !== "ul" && pTag !== "ol";
+  });
+  // Reverse document order visits deeper containers (e.g. nested `<li>` or `<div>`) before outer parents.
+  for (let i = allOrphanLis.length - 1; i >= 0; i -= 1) {
+    const parent = allOrphanLis[i]!.parentElement;
+    if (parent && !seenParents.has(parent)) {
+      seenParents.add(parent);
+      orphanParents.push(parent);
+    }
+  }
+
+  for (const parent of orphanParents) {
+    if (!parent.isConnected) continue;
+    let activeList: { kind: "task" | "ol" | "ul"; el: HTMLElement } | null = null;
+    let lastNonWsNode: Node | null = null;
+    let pendingWs: Text[] = [];
+
+    for (const child of Array.from(parent.childNodes)) {
+      if (isIgnorableListWhitespace(child)) {
+        pendingWs.push(child as Text);
+        continue;
+      }
+
+      if (child.nodeType === Node.ELEMENT_NODE && (child as HTMLElement).tagName === "LI") {
+        const li = child as HTMLElement;
+        const kind = getOrphanListKind(li);
+        if (!activeList || activeList.kind !== kind) {
+          if (
+            !activeList &&
+            lastNonWsNode &&
+            lastNonWsNode.nodeType === Node.ELEMENT_NODE &&
+            ["UL", "OL"].includes((lastNonWsNode as HTMLElement).tagName) &&
+            getListElementKind(lastNonWsNode as HTMLElement) === kind
+          ) {
+            activeList = { kind, el: lastNonWsNode as HTMLElement };
+          } else {
+            const wrapper = createListContainerForKind(kind);
+            parent.insertBefore(wrapper, li);
+            activeList = { kind, el: wrapper };
+          }
+        }
+        for (const ws of pendingWs) ws.remove();
+        pendingWs = [];
+        activeList.el.appendChild(li);
+        lastNonWsNode = activeList.el;
+        mutated = true;
+        continue;
+      }
+
+      pendingWs = [];
+      activeList = null;
+      lastNonWsNode = child;
+    }
+  }
+
+  // 3. Normalize existing `<ul>`/`<ol>` direct children, task list items, and empty list shells.
+  const lists = Array.from(container.querySelectorAll("ul, ol")) as HTMLElement[];
+  for (let i = lists.length - 1; i >= 0; i -= 1) {
+    const list = lists[i]!;
+    if (!list.isConnected || list.closest("pre")) continue;
+
+    let strayRun: Node[] = [];
+    const flushStrayIntoLi = (beforeNode: Node | null) => {
+      if (strayRun.length === 0) return;
+      const hasSignificant = strayRun.some(
+        (n) =>
+          (n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).tagName.toLowerCase() !== "br") ||
+          (n.nodeType === Node.TEXT_NODE && !isIgnorableListWhitespace(n)),
+      );
+      if (!hasSignificant) {
+        for (const n of strayRun) n.parentNode?.removeChild(n);
+      } else {
+        const li = document.createElement("li");
+        for (const n of strayRun) {
+          if (
+            n.nodeType === Node.ELEMENT_NODE &&
+            ["p", "div"].includes((n as HTMLElement).tagName.toLowerCase()) &&
+            !(n as HTMLElement).hasAttribute(NOTE_IMAGE_BLOCK_ATTR)
+          ) {
+            while (n.firstChild) li.appendChild(n.firstChild);
+            n.parentNode?.removeChild(n);
+          } else {
+            li.appendChild(n);
+          }
+        }
+        list.insertBefore(li, beforeNode);
+      }
+      strayRun = [];
+      mutated = true;
+    };
+
+    for (const child of Array.from(list.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as HTMLElement;
+        const cTag = el.tagName.toLowerCase();
+        if (cTag === "li") {
+          flushStrayIntoLi(child);
+          if (ensureTaskItemStructure(el)) mutated = true;
+          continue;
+        }
+        if (cTag === "ul" || cTag === "ol") {
+          flushStrayIntoLi(child);
+          const prevEl = el.previousElementSibling as HTMLElement | null;
+          if (prevEl && prevEl.tagName === "LI") {
+            prevEl.appendChild(el);
+          } else {
+            while (el.firstChild) {
+              list.insertBefore(el.firstChild, el);
+            }
+            el.remove();
+          }
+          mutated = true;
+          continue;
+        }
+        if (el.hasAttribute(NOTE_IMAGE_BLOCK_ATTR)) {
+          flushStrayIntoLi(child);
+          continue;
+        }
+        if (cTag === "br") {
+          el.remove();
+          mutated = true;
+          continue;
+        }
+      } else if (isIgnorableListWhitespace(child)) {
+        continue;
+      }
+      strayRun.push(child);
+    }
+    flushStrayIntoLi(null);
+
+    const directLis = Array.from(list.children).filter((c) => c.tagName === "LI") as HTMLElement[];
+    if (directLis.length === 0) {
+      if (list.children.length === 0) {
+        list.remove();
+        mutated = true;
+      }
+      continue;
+    }
+
+    if (list.tagName === "UL") {
+      const allTasks = directLis.every((item) => item.hasAttribute("data-task"));
+      const anyTask = directLis.some((item) => item.hasAttribute("data-task"));
+      if (allTasks && list.getAttribute("data-task-list") !== "true") {
+        list.setAttribute("data-task-list", "true");
+        mutated = true;
+      } else if (!anyTask && list.hasAttribute("data-task-list")) {
+        list.removeAttribute("data-task-list");
+        mutated = true;
+      }
+    }
+
+    if (options?.mergeAdjacent) {
+      const prev = list.previousElementSibling as HTMLElement | null;
+      if (
+        prev &&
+        prev.tagName === list.tagName &&
+        prev.hasAttribute("data-task-list") === list.hasAttribute("data-task-list") &&
+        (list.tagName !== "OL" || !list.hasAttribute("start"))
+      ) {
+        while (list.firstChild) prev.appendChild(list.firstChild);
+        list.remove();
+        mutated = true;
+      }
+    }
+  }
+
+  if (mutated && savedSel && sel) {
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = savedSel;
+    if (
+      anchorNode &&
+      focusNode &&
+      anchorNode.isConnected &&
+      focusNode.isConnected &&
+      container.contains(anchorNode) &&
+      container.contains(focusNode)
+    ) {
+      try {
+        sel.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      } catch {
+        // ignore invalid selection restore
+      }
+    }
+  }
+
+  return mutated;
 }
 
 /**
@@ -524,13 +944,37 @@ export function isCaretAtBlockBoundaryStart(block: HTMLElement, range: Range): b
 }
 
 export function isCaretAtEndOfScope(scope: HTMLElement, range: Range): boolean {
-  if (!hasVisibleContent(scope)) return true;
+  if (range.endContainer !== scope && !scope.contains(range.endContainer)) {
+    return false;
+  }
   const after = document.createRange();
   after.setStart(range.endContainer, range.endOffset);
   after.setEnd(scope, scope.childNodes.length);
   const frag = after.cloneContents();
-  if (frag.querySelector("img")) return false;
-  return getTextWithoutArtifacts(frag).length === 0;
+  frag.querySelectorAll("[data-task-checkbox]").forEach((el) => el.remove());
+  // Preserve `[data-md-syntax]` text so closing delimiters (`==`, `**`, `*`, `~~`, `` ` ``, `](url)`) block premature block-boundary jumps.
+  const text = stripZeroWidth((frag.textContent || "").replace(/\u00A0/g, " "));
+  if (text.length > 0) return false;
+  if (frag.querySelector("img, hr, pre, ul, ol, li")) return false;
+  return true;
+}
+
+export function isCaretAtBlockBoundaryEnd(block: HTMLElement, range: Range): boolean {
+  const tag = block.tagName.toLowerCase();
+  if (tag === "pre") {
+    const closeSyntax = block.querySelector(
+      `:scope > [${MD_SYNTAX_ATTR}="code-close"]`,
+    ) as HTMLElement | null;
+    if (closeSyntax) {
+      return isCaretAtEndOfScope(closeSyntax, range);
+    }
+    return isCaretAtEndOfScope(getEditableScope(block), range);
+  }
+  const scope = getEditableScope(block);
+  if (tag === "li" && scope !== block && block.querySelector(":scope > ul, :scope > ol")) {
+    return false;
+  }
+  return isCaretAtEndOfScope(scope, range);
 }
 
 function getCaretVisualRect(range: Range): DOMRect | null {
@@ -542,11 +986,19 @@ function getCaretVisualRect(range: Range): DOMRect | null {
   return rect.height > 0 ? rect : null;
 }
 
+function getFirstSyntaxEdgeTextNode(scope: HTMLElement): Text | null {
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+  return walker.nextNode() as Text | null;
+}
+
 export function isCaretOnVisualEdgeLine(
   scope: HTMLElement,
   range: Range,
   edge: "first" | "last",
 ): boolean {
+  if (range.startContainer !== scope && !scope.contains(range.startContainer)) {
+    return false;
+  }
   if (!hasVisibleContent(scope)) return true;
 
   const currentRect = getCaretVisualRect(range);
@@ -558,8 +1010,15 @@ export function isCaretOnVisualEdgeLine(
 
   const probeRange = document.createRange();
   if (edge === "first") {
-    const first = getFirstEditableTarget(scope);
-    probeRange.setStart(first.node, first.offset);
+    const syntaxFirst = scope.hasAttribute(MD_SYNTAX_ATTR)
+      ? getFirstSyntaxEdgeTextNode(scope)
+      : null;
+    if (syntaxFirst) {
+      probeRange.setStart(syntaxFirst, 0);
+    } else {
+      const first = getFirstEditableTarget(scope);
+      probeRange.setStart(first.node, first.offset);
+    }
   } else {
     const lastText = getLastDescendantTextNode(scope);
     if (lastText) {
@@ -578,6 +1037,112 @@ export function isCaretOnVisualEdgeLine(
   return Math.abs(currentRect.top - edgeRect.top) < 4;
 }
 
+export function isCaretOnBlockEdgeLine(
+  block: HTMLElement,
+  range: Range,
+  edge: "first" | "last",
+): boolean {
+  const tag = block.tagName.toLowerCase();
+  if (tag === "pre") {
+    const syntaxEdge = block.querySelector(
+      `:scope > [${MD_SYNTAX_ATTR}="${edge === "first" ? "code-open" : "code-close"}"]`,
+    ) as HTMLElement | null;
+    if (syntaxEdge) {
+      return isCaretOnVisualEdgeLine(syntaxEdge, range, edge);
+    }
+  }
+  const scope = getEditableScope(block);
+  if (
+    tag === "li" &&
+    scope !== block &&
+    edge === "last" &&
+    block.querySelector(":scope > ul, :scope > ol")
+  ) {
+    return false;
+  }
+  return isCaretOnVisualEdgeLine(scope, range, edge);
+}
+
+function countLogicalChars(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== "\u200B") count += 1;
+  }
+  return count;
+}
+
+function resolveRawOffsetForLogical(text: string, logicalOffset: number): number {
+  if (logicalOffset <= 0) return 0;
+  let seen = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== "\u200B") {
+      seen += 1;
+      if (seen >= logicalOffset) {
+        return i + 1;
+      }
+    }
+  }
+  return text.length;
+}
+
+export function getLogicalTextLength(root: Node): number {
+  let total = 0;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let curr = walker.nextNode();
+  while (curr) {
+    total += countLogicalChars(curr.nodeValue || "");
+    curr = walker.nextNode();
+  }
+  return total;
+}
+
+export function getLogicalCaretOffsetInNode(
+  root: Node,
+  targetNode: Node | null,
+  targetOffset: number,
+): number {
+  if (!targetNode) return 0;
+  let total = 0;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let curr = walker.nextNode();
+  while (curr) {
+    const val = curr.nodeValue || "";
+    if (curr === targetNode) {
+      return total + countLogicalChars(val.slice(0, targetOffset));
+    }
+    total += countLogicalChars(val);
+    curr = walker.nextNode();
+  }
+  return total;
+}
+
+export function placeCaretAtLogicalOffset(root: Node, targetOffset: number): boolean {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+  let curr = walker.nextNode();
+  while (curr) {
+    textNodes.push(curr as Text);
+    curr = walker.nextNode();
+  }
+  if (textNodes.length === 0) return false;
+
+  const clampedTarget = Math.max(0, targetOffset);
+  let consumed = 0;
+  for (let i = 0; i < textNodes.length; i += 1) {
+    const tn = textNodes[i]!;
+    const val = tn.nodeValue || "";
+    const len = countLogicalChars(val);
+    const isLast = i === textNodes.length - 1;
+    if (clampedTarget < consumed + len || isLast) {
+      const localLogical = Math.min(len, clampedTarget - consumed);
+      placeCaret(tn, resolveRawOffsetForLogical(val, localLogical));
+      return true;
+    }
+    consumed += len;
+  }
+  return false;
+}
+
 export function getCollapsedSelectionRange(editor: HTMLElement): Range | null {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
@@ -586,38 +1151,51 @@ export function getCollapsedSelectionRange(editor: HTMLElement): Range | null {
   return range;
 }
 
-/**
- * Serializes a bookmark relative to persistent DOM nodes, skipping transient
- * `[data-md-syntax]` nodes so bookmarks align with `serializeContainerMediaHtml` during undo/redo.
- */
-export function getCaretBookmark(root: HTMLElement): CaretBookmark | null {
-  const sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0) return null;
-  const range = sel.getRangeAt(0);
-  if (!root.contains(range.startContainer)) return null;
+function countLogicalChildrenBefore(parent: Node, rawOffset: number): number {
+  let logical = 0;
+  const limit = Math.min(rawOffset, parent.childNodes.length);
+  for (let i = 0; i < limit; i += 1) {
+    if (!isMarkdownSyntaxNode(parent.childNodes[i] ?? null)) {
+      logical += 1;
+    }
+  }
+  return logical;
+}
 
-  let curr: Node | null = range.startContainer;
-  let offset = range.startOffset;
+function serializeBookmarkPoint(
+  root: HTMLElement,
+  rawNode: Node,
+  rawOffset: number,
+): { path: number[]; offset: number } | null {
+  if (!root.contains(rawNode)) return null;
+
+  let curr: Node | null = rawNode;
+  let offset = rawOffset;
 
   const syntaxEl = isInsideMarkdownSyntax(curr, root);
   if (syntaxEl && syntaxEl.parentNode) {
     const parent = syntaxEl.parentNode as HTMLElement;
     const kind = syntaxEl.getAttribute(MD_SYNTAX_ATTR);
-    if (kind === "code-close" && parent.tagName.toLowerCase() === "pre") {
-      const codeEl = getEditableScope(parent);
-      const lastText = getLastDescendantTextNode(codeEl);
+    if ((kind === "code-close" && parent.tagName.toLowerCase() === "pre") || kind === "close") {
+      const targetScope =
+        parent.tagName.toLowerCase() === "pre" ? getEditableScope(parent) : parent;
+      const lastText = getLastDescendantTextNode(targetScope);
       if (lastText) {
         curr = lastText;
         offset = lastText.nodeValue?.length ?? 0;
       } else {
-        curr = codeEl;
-        offset = codeEl.childNodes.length;
+        curr = targetScope;
+        offset = countLogicalChildrenBefore(targetScope, targetScope.childNodes.length);
       }
     } else {
       const target = getFirstEditableTarget(parent);
       curr = target.node;
       offset = target.offset;
     }
+  }
+
+  if (curr.nodeType === Node.ELEMENT_NODE) {
+    offset = countLogicalChildrenBefore(curr, offset);
   }
 
   const path: number[] = [];
@@ -642,18 +1220,73 @@ export function getCaretBookmark(root: HTMLElement): CaretBookmark | null {
   return { path, offset };
 }
 
-export function restoreCaretBookmark(root: HTMLElement, bookmark: CaretBookmark | null): boolean {
-  if (!bookmark) return false;
+function resolveBookmarkPoint(
+  root: HTMLElement,
+  path: number[],
+  offset: number,
+): { node: Node; offset: number } {
   let curr: Node = root;
-  for (const idx of bookmark.path) {
+  for (const idx of path) {
     const next = curr.childNodes[idx];
     if (!next) {
-      placeCaret(curr, Math.min(idx, curr.childNodes.length));
-      return true;
+      return { node: curr, offset: Math.min(idx, curr.childNodes.length) };
     }
     curr = next;
   }
-  placeCaret(curr, bookmark.offset);
+  const maxOffset =
+    curr.nodeType === Node.TEXT_NODE ? (curr.nodeValue?.length ?? 0) : curr.childNodes.length;
+  return { node: curr, offset: Math.max(0, Math.min(offset, maxOffset)) };
+}
+
+/**
+ * Serializes a bookmark (or full selection anchor/focus range) relative to persistent DOM nodes,
+ * skipping transient `[data-md-syntax]` nodes so bookmarks align with `serializeContainerMediaHtml`
+ * during undo/redo and preserve non-collapsed selections across `stripSyntaxBeforeExecCommand`.
+ */
+export function getCaretBookmark(root: HTMLElement): CaretBookmark | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.startContainer)) return null;
+
+  const anchorNode =
+    sel.anchorNode && root.contains(sel.anchorNode) ? sel.anchorNode : range.startContainer;
+  const anchorOffset =
+    sel.anchorNode && root.contains(sel.anchorNode) ? sel.anchorOffset : range.startOffset;
+  const anchor = serializeBookmarkPoint(root, anchorNode, anchorOffset);
+  if (!anchor) return null;
+
+  if (!range.collapsed && sel.focusNode && root.contains(sel.focusNode)) {
+    const focus = serializeBookmarkPoint(root, sel.focusNode, sel.focusOffset);
+    if (focus) {
+      return {
+        path: anchor.path,
+        offset: anchor.offset,
+        focusPath: focus.path,
+        focusOffset: focus.offset,
+      };
+    }
+  }
+
+  return anchor;
+}
+
+export function restoreCaretBookmark(root: HTMLElement, bookmark: CaretBookmark | null): boolean {
+  if (!bookmark) return false;
+  const anchor = resolveBookmarkPoint(root, bookmark.path, bookmark.offset);
+  if (bookmark.focusPath && bookmark.focusOffset !== undefined) {
+    const focus = resolveBookmarkPoint(root, bookmark.focusPath, bookmark.focusOffset);
+    const sel = window.getSelection();
+    if (sel) {
+      try {
+        sel.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+        return true;
+      } catch {
+        // fallback to collapsed anchor below
+      }
+    }
+  }
+  placeCaret(anchor.node, anchor.offset);
   return true;
 }
 
@@ -763,25 +1396,23 @@ export interface ClipboardRangePayload {
 }
 
 /**
- * Serializes a selected note range (text, rich formatting, and inline/vault images)
- * into clean `text/html` + `text/plain` clipboard strings.
+ * Removes transient editor/selection state attributes, image tail placeholders, and Chromium inline
+ * wrappers from a cloned or extracted DOM container while syncing checkbox checkedness.
  */
-export function extractRangeClipboardPayload(
-  range: Range,
-  selectionPlainText?: string,
-): ClipboardRangePayload {
-  const div = document.createElement("div");
-  div.appendChild(range.cloneContents());
-  stripLiveSyntaxArtifacts(div);
-  stripChromiumInlineArtifacts(div, false);
-  div.querySelectorAll("img.is-selected, img.is-range-selected").forEach((img) => {
+export function stripTransientEditorArtifacts(
+  container: HTMLElement,
+  liveInputs?: HTMLInputElement[],
+): void {
+  stripLiveSyntaxArtifacts(container);
+  stripChromiumInlineArtifacts(container, false);
+  container.querySelectorAll("img.is-selected, img.is-range-selected").forEach((img) => {
     img.classList.remove("is-selected", "is-range-selected");
   });
-  div.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
-  div.querySelectorAll(`[${NOTE_IMAGE_BLOCK_ATTR}]`).forEach((el) => {
+  container.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
+  container.querySelectorAll(`[${NOTE_IMAGE_BLOCK_ATTR}]`).forEach((el) => {
     el.removeAttribute("contenteditable");
   });
-  div.querySelectorAll(`p[${NOTE_IMAGE_TAIL_ATTR}="true"]`).forEach((p) => {
+  container.querySelectorAll(`p[${NOTE_IMAGE_TAIL_ATTR}="true"]`).forEach((p) => {
     const text = (p.textContent || "")
       .replace(/\u00A0/g, "")
       .replace(/\u200B/g, "")
@@ -792,6 +1423,474 @@ export function extractRangeClipboardPayload(
       p.removeAttribute(NOTE_IMAGE_TAIL_ATTR);
     }
   });
+
+  const clonedInputs = Array.from(
+    container.querySelectorAll('input[type="checkbox"]'),
+  ) as HTMLInputElement[];
+  clonedInputs.forEach((input, idx) => {
+    const live = liveInputs?.[idx];
+    const isChecked = live ? live.checked : input.checked || input.hasAttribute("checked");
+    if (isChecked) {
+      input.setAttribute("checked", "");
+    } else {
+      input.removeAttribute("checked");
+    }
+    const li = input.closest("li[data-task]");
+    if (li) {
+      li.setAttribute("data-checked", String(isChecked));
+    }
+  });
+}
+
+function wrapDirectRangeListItemsFromAncestor(div: HTMLElement, range: Range): void {
+  if (!Array.from(div.children).some((child) => child.tagName === "LI")) return;
+
+  const common = range.commonAncestorContainer;
+  const commonEl =
+    common.nodeType === Node.ELEMENT_NODE ? (common as HTMLElement) : common.parentElement;
+  const sourceList = commonEl?.closest("ul, ol") as HTMLElement | null;
+  if (!sourceList) return;
+
+  const wrapperList = document.createElement(sourceList.tagName.toLowerCase());
+  if (sourceList.hasAttribute("data-task-list")) {
+    wrapperList.setAttribute("data-task-list", "true");
+  }
+  const dir = sourceList.getAttribute("dir");
+  if (dir) wrapperList.setAttribute("dir", dir);
+  if (sourceList.tagName === "OL" && sourceList.hasAttribute("start")) {
+    const firstSourceLi = sourceList.querySelector(":scope > li");
+    if (firstSourceLi && range.intersectsNode(firstSourceLi)) {
+      wrapperList.setAttribute("start", sourceList.getAttribute("start")!);
+    }
+  }
+  while (div.firstChild) {
+    wrapperList.appendChild(div.firstChild);
+  }
+  div.appendChild(wrapperList);
+}
+
+function hasSignificantCloneContent(node: Node): boolean {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return stripZeroWidth((node.nodeValue || "").replace(/\u00A0/g, " ")).length > 0;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as HTMLElement;
+  if (el.tagName.toLowerCase() === "br" && el.classList.contains("Apple-interchange-newline")) {
+    return false;
+  }
+  if (el.matches("img, hr, br, input")) return true;
+  for (const child of Array.from(el.childNodes)) {
+    if (hasSignificantCloneContent(child)) return true;
+  }
+  return false;
+}
+
+/**
+ * Removes hollow boundary element shells (e.g. `<p></p>`, `<li></li>`, or WebKit interchange `<br>`)
+ * produced when `Range.cloneContents()` or browser HTML serialization touches offset `0` of an
+ * adjacent untouched block.
+ */
+function pruneEmptyCloneBoundaries(container: HTMLElement): void {
+  const trimEdge = (node: Node | null): boolean => {
+    if (!node) return false;
+    if (!hasSignificantCloneContent(node)) {
+      node.parentNode?.removeChild(node);
+      return true;
+    }
+    return false;
+  };
+
+  while (trimEdge(container.firstChild)) {
+    // prune leading hollow boundary nodes
+  }
+  while (trimEdge(container.lastChild)) {
+    // prune trailing hollow boundary nodes
+  }
+
+  for (const edge of [container.firstElementChild, container.lastElementChild]) {
+    if (!edge || edge.matches("img, hr, br, input, pre")) continue;
+    if (edge.parentNode === container) {
+      pruneEmptyCloneBoundaries(edge as HTMLElement);
+    }
+  }
+}
+
+function findDeepestEdgeBlock(el: Element, edge: "first" | "last"): HTMLElement | null {
+  const tag = el.tagName.toLowerCase();
+  if (edge === "last") {
+    const children = Array.from(el.children);
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      const nested = findDeepestEdgeBlock(children[i]!, "last");
+      if (nested) return nested;
+    }
+  } else {
+    for (const child of Array.from(el.children)) {
+      const nested = findDeepestEdgeBlock(child, "first");
+      if (nested) return nested;
+    }
+  }
+  if (BLOCK_TAG_SET.has(tag)) return el as HTMLElement;
+  return null;
+}
+
+function getPreviousBlockInEditor(editor: HTMLElement, block: HTMLElement): HTMLElement | null {
+  let curr: HTMLElement | null = block;
+  while (curr && curr !== editor) {
+    let prev = curr.previousElementSibling;
+    while (prev) {
+      const pTag = prev.tagName.toLowerCase();
+      if (pTag === "hr" || (prev as HTMLElement).hasAttribute(NOTE_IMAGE_BLOCK_ATTR)) {
+        return null;
+      }
+      const deepBlock = findDeepestEdgeBlock(prev, "last");
+      if (deepBlock) return deepBlock;
+      prev = prev.previousElementSibling;
+    }
+    curr = curr.parentElement;
+  }
+  return null;
+}
+
+function getScopeEndPoint(scope: HTMLElement): { node: Node; offset: number } {
+  const tag = scope.tagName.toLowerCase();
+  if (tag === "li" && !scope.hasAttribute("data-task")) {
+    const ownLimit = getLiOwnChildLimit(scope);
+    if (ownLimit !== undefined) {
+      for (let i = ownLimit - 1; i >= 0; i -= 1) {
+        const child = scope.childNodes[i];
+        if (!child) continue;
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          const el = child as HTMLElement;
+          if (el.hasAttribute("data-task-checkbox") || el.hasAttribute(MD_SYNTAX_ATTR)) continue;
+          const nested = getLastDescendantTextNode(el);
+          if (nested) return { node: nested, offset: nested.nodeValue?.length ?? 0 };
+        } else if (child.nodeType === Node.TEXT_NODE) {
+          const tn = child as Text;
+          return { node: tn, offset: tn.nodeValue?.length ?? 0 };
+        }
+      }
+      return { node: scope, offset: ownLimit };
+    }
+  }
+  const lastText = getLastDescendantTextNode(scope);
+  if (lastText) {
+    return { node: lastText, offset: lastText.nodeValue?.length ?? 0 };
+  }
+  return { node: scope, offset: scope.childNodes.length };
+}
+
+function comparePoints(
+  doc: Document,
+  aNode: Node,
+  aOffset: number,
+  bNode: Node,
+  bOffset: number,
+): number | null {
+  try {
+    const a = doc.createRange();
+    a.setStart(aNode, aOffset);
+    a.collapse(true);
+    const b = doc.createRange();
+    b.setStart(bNode, bOffset);
+    b.collapse(true);
+    return a.compareBoundaryPoints(Range.START_TO_START, b);
+  } catch {
+    return null;
+  }
+}
+
+function clampInlineRootRunTripleClick(root: HTMLElement, range: Range, anchorNode: Node): boolean {
+  let topChild: Node | null = anchorNode;
+  while (topChild && topChild.parentNode !== root) {
+    topChild = topChild.parentNode;
+  }
+  if (!topChild) return false;
+
+  const isBarrier = (n: Node | null): boolean => {
+    if (!n || n.nodeType !== Node.ELEMENT_NODE) return false;
+    const el = n as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    return el.hasAttribute(NOTE_IMAGE_BLOCK_ATTR) || tag === "hr" || BLOCK_TAG_SET.has(tag);
+  };
+  if (isBarrier(topChild)) return false;
+
+  let firstInline: Node = topChild;
+  while (firstInline.previousSibling && !isBarrier(firstInline.previousSibling)) {
+    firstInline = firstInline.previousSibling;
+  }
+  let lastInline: Node = topChild;
+  while (lastInline.nextSibling && !isBarrier(lastInline.nextSibling)) {
+    lastInline = lastInline.nextSibling;
+  }
+
+  const doc = root.ownerDocument || document;
+  const runStartIdx = Array.prototype.indexOf.call(root.childNodes, firstInline);
+  const runEndIdx = Array.prototype.indexOf.call(root.childNodes, lastInline) + 1;
+  if (runStartIdx < 0 || runEndIdx <= runStartIdx) return false;
+
+  const startCmp = comparePoints(doc, range.startContainer, range.startOffset, root, runStartIdx);
+  const endCmp = comparePoints(doc, range.endContainer, range.endOffset, root, runEndIdx);
+  const startOut = startCmp === null || startCmp < 0;
+  const endOut = endCmp === null || endCmp > 0;
+  if (!startOut && !endOut) return false;
+
+  const nextRange = doc.createRange();
+  if (startOut) {
+    nextRange.setStart(root, runStartIdx);
+  } else {
+    nextRange.setStart(range.startContainer, range.startOffset);
+  }
+  if (endOut) {
+    nextRange.setEnd(root, runEndIdx);
+  } else {
+    nextRange.setEnd(range.endContainer, range.endOffset);
+  }
+  const sel = window.getSelection();
+  if (!sel) return false;
+  sel.removeAllRanges();
+  sel.addRange(nextRange);
+  return true;
+}
+
+/**
+ * Prevents browser triple-click line selections from spilling past the clicked block's own
+ * editable content into adjacent image blocks, `<hr>` dividers, nested child lists, next blocks,
+ * or transient `[data-md-syntax]` delimiter spans.
+ */
+export function clampTripleClickSelection(root: HTMLElement, clickedNode: Node | null): boolean {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (range.collapsed || !root.contains(range.startContainer)) return false;
+
+  const clickedEl =
+    clickedNode?.nodeType === Node.ELEMENT_NODE
+      ? (clickedNode as Element)
+      : (clickedNode?.parentElement ?? null);
+  if (clickedEl?.closest(`[${NOTE_IMAGE_BLOCK_ATTR}="true"], img, hr`)) {
+    return false;
+  }
+
+  const rawClickedBlock = clickedNode ? getClosestBlock(clickedNode, root) : null;
+  const clickedBlock =
+    rawClickedBlock && !rawClickedBlock.hasAttribute(NOTE_IMAGE_BLOCK_ATTR)
+      ? rawClickedBlock
+      : null;
+  const rawStartBlock = getClosestBlock(range.startContainer, root);
+  const startBlock =
+    rawStartBlock && !rawStartBlock.hasAttribute(NOTE_IMAGE_BLOCK_ATTR) ? rawStartBlock : null;
+  const block = clickedBlock ?? startBlock;
+  if (!block) {
+    return clampInlineRootRunTripleClick(root, range, clickedNode ?? range.startContainer);
+  }
+
+  const doc = root.ownerDocument || document;
+  const scope = getEditableScope(block);
+
+  if (block.tagName.toLowerCase() === "pre") {
+    const startInside = scope.contains(range.startContainer);
+    const endInside = scope.contains(range.endContainer);
+    if (startInside && endInside) return false;
+    const codeStart = getFirstEditableTarget(scope);
+    const codeEnd = getScopeEndPoint(scope);
+    const nextRange = doc.createRange();
+    nextRange.setStart(
+      startInside ? range.startContainer : codeStart.node,
+      startInside ? range.startOffset : codeStart.offset,
+    );
+    nextRange.setEnd(
+      endInside ? range.endContainer : codeEnd.node,
+      endInside ? range.endOffset : codeEnd.offset,
+    );
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+    return true;
+  }
+
+  const scopeStart = getFirstEditableTarget(scope);
+  if (!hasVisibleContent(scope)) {
+    const endInsideEmpty = scope.contains(range.endContainer);
+    const touchedBarrier = Boolean(
+      range.cloneContents().querySelector(`[${NOTE_IMAGE_BLOCK_ATTR}="true"], img, hr`),
+    );
+    if (endInsideEmpty && !touchedBarrier) return false;
+    const collapsed = doc.createRange();
+    collapsed.setStart(scopeStart.node, scopeStart.offset);
+    collapsed.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(collapsed);
+    return true;
+  }
+
+  const scopeEnd = getScopeEndPoint(scope);
+  const startCmp = comparePoints(
+    doc,
+    range.startContainer,
+    range.startOffset,
+    scopeStart.node,
+    scopeStart.offset,
+  );
+  const endCmp = comparePoints(
+    doc,
+    range.endContainer,
+    range.endOffset,
+    scopeEnd.node,
+    scopeEnd.offset,
+  );
+
+  const startOut =
+    !scope.contains(range.startContainer) ||
+    Boolean(isInsideMarkdownSyntax(range.startContainer, block)) ||
+    startCmp === null ||
+    startCmp < 0;
+  const endOut =
+    !scope.contains(range.endContainer) ||
+    Boolean(isInsideMarkdownSyntax(range.endContainer, block)) ||
+    endCmp === null ||
+    endCmp > 0;
+
+  if (!startOut && !endOut) return false;
+
+  let nextStart = startOut ? scopeStart : { node: range.startContainer, offset: range.startOffset };
+  let nextEnd = endOut ? scopeEnd : { node: range.endContainer, offset: range.endOffset };
+  const orderCmp = comparePoints(
+    doc,
+    nextStart.node,
+    nextStart.offset,
+    nextEnd.node,
+    nextEnd.offset,
+  );
+  if (orderCmp === null || orderCmp > 0) {
+    nextStart = scopeStart;
+    nextEnd = scopeEnd;
+  }
+
+  const nextRange = doc.createRange();
+  nextRange.setStart(nextStart.node, nextStart.offset);
+  nextRange.setEnd(nextEnd.node, nextEnd.offset);
+  sel.removeAllRanges();
+  sel.addRange(nextRange);
+  return true;
+}
+
+/**
+ * Clamps a Chromium triple-click / whole-line selection whose `end` spilled to offset `0` of the
+ * untouched next block back onto the end of the preceding covered block so pasting replaces only
+ * the selected line(s) instead of merging with or displacing the line below.
+ */
+export function normalizePasteSelectionRange(
+  editor: HTMLElement,
+): { range: Range; wasSpilledToNextBlock: boolean } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return null;
+  if (range.collapsed) {
+    return { range, wasSpilledToNextBlock: false };
+  }
+
+  const endContainer = range.endContainer;
+  const endOffset = range.endOffset;
+  let newEnd: { node: Node; offset: number } | null = null;
+  let endBeforeTopNode: Node | null = null;
+
+  if (endContainer.nodeType === Node.ELEMENT_NODE && endOffset > 0) {
+    const containerEl = endContainer as HTMLElement;
+    const prevChild = containerEl.childNodes[endOffset - 1];
+    if (
+      prevChild &&
+      prevChild.nodeType === Node.ELEMENT_NODE &&
+      !(prevChild as HTMLElement).hasAttribute(NOTE_IMAGE_BLOCK_ATTR) &&
+      (prevChild as HTMLElement).tagName.toLowerCase() !== "hr"
+    ) {
+      const targetBlock = findDeepestEdgeBlock(prevChild as Element, "last");
+      if (targetBlock) {
+        newEnd = getScopeEndPoint(getEditableScope(targetBlock));
+      }
+    }
+  } else {
+    const startBlock = getClosestBlock(range.startContainer, editor);
+    const endBlock = getClosestBlock(endContainer, editor);
+    if (endBlock && endBlock !== startBlock) {
+      const endPoint = document.createRange();
+      endPoint.setStart(endContainer, endOffset);
+      endPoint.collapse(true);
+      const atEndBlockStart =
+        isCaretAtBlockBoundaryStart(endBlock, endPoint) ||
+        isCaretAtStartOfScope(getEditableScope(endBlock), endPoint);
+      if (atEndBlockStart) {
+        const prevBlock = getPreviousBlockInEditor(editor, endBlock);
+        if (prevBlock) {
+          newEnd = getScopeEndPoint(getEditableScope(prevBlock));
+        } else {
+          // If an `<hr>` or image block sits directly before `endBlock`, exclude only `endBlock`
+          // so any selected divider/image stays inside the replaced range.
+          let branch: HTMLElement | null = endBlock;
+          while (
+            branch.parentElement &&
+            branch.parentElement !== editor &&
+            !branch.previousElementSibling
+          ) {
+            branch = branch.parentElement;
+          }
+          if (branch.parentElement) {
+            endBeforeTopNode = branch;
+          }
+        }
+      }
+    }
+  }
+
+  if (newEnd) {
+    const testEnd = document.createRange();
+    testEnd.setStart(newEnd.node, newEnd.offset);
+    testEnd.collapse(true);
+    try {
+      if (range.compareBoundaryPoints(Range.START_TO_START, testEnd) <= 0) {
+        range.setEnd(newEnd.node, newEnd.offset);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return { range, wasSpilledToNextBlock: true };
+      }
+    } catch {
+      // ignore boundary compare issues
+    }
+  } else if (endBeforeTopNode) {
+    const testEnd = document.createRange();
+    testEnd.setStartBefore(endBeforeTopNode);
+    testEnd.collapse(true);
+    try {
+      if (range.compareBoundaryPoints(Range.START_TO_START, testEnd) <= 0) {
+        range.setEndBefore(endBeforeTopNode);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return { range, wasSpilledToNextBlock: true };
+      }
+    } catch {
+      // ignore boundary compare issues
+    }
+  }
+
+  return { range, wasSpilledToNextBlock: false };
+}
+
+/**
+ * Serializes a selected note range (text, rich formatting, and inline/vault images)
+ * into clean `text/html` + `text/plain` clipboard strings.
+ */
+export function extractRangeClipboardPayload(
+  range: Range,
+  selectionPlainText?: string,
+): ClipboardRangePayload {
+  const div = document.createElement("div");
+  div.appendChild(range.cloneContents());
+  pruneEmptyCloneBoundaries(div);
+  // Preserve enclosing `<ol>` / `<ul data-task-list>` / `<ul>` semantics stripped by `cloneContents()`
+  // when selection stays inside a single list container, without turning partial single-item text into a list.
+  wrapDirectRangeListItemsFromAncestor(div, range);
+  stripTransientEditorArtifacts(div);
+  normalizeListStructure(div);
+  unwrapParagraphsInListItems(div);
 
   div.querySelectorAll("img").forEach((img) => {
     const rawUri = img.getAttribute("data-media-uri") || "";
@@ -1000,8 +2099,10 @@ export function sanitizeClipboardHtml(rawHtml: string): string {
   };
 
   sanitizeChildren(doc.body);
+  normalizeListStructure(doc.body);
   unwrapParagraphsInListItems(doc.body);
   stripLiveSyntaxArtifacts(doc.body);
+  pruneEmptyCloneBoundaries(doc.body);
   return doc.body.innerHTML.trim();
 }
 
@@ -1048,7 +2149,9 @@ export function stripChromiumInlineArtifacts(
   };
 
   const dirtyWrappers = Array.from(
-    container.querySelectorAll("font, span:not([data-task-content]):not([data-md-syntax]):not([data-md-url])"),
+    container.querySelectorAll(
+      "font, span:not([data-task-content]):not([data-md-syntax]):not([data-md-url])",
+    ),
   ).reverse();
 
   for (const el of dirtyWrappers) {
@@ -1267,6 +2370,7 @@ export function sanitizeStoredNoteHtml(rawHtml: string): string {
   };
 
   sanitizeNodeTree(doc.body);
+  normalizeListStructure(doc.body);
   unwrapParagraphsInListItems(doc.body);
   stripLiveSyntaxArtifacts(doc.body);
   convertStandaloneHrLines(doc.body);
@@ -1505,11 +2609,11 @@ export function convertStandaloneHrLines(
   const savedEndpoints =
     range && sel && range.intersectsNode(container)
       ? {
-        anchorNode: sel.anchorNode,
-        anchorOffset: sel.anchorOffset,
-        focusNode: sel.focusNode,
-        focusOffset: sel.focusOffset,
-      }
+          anchorNode: sel.anchorNode,
+          anchorOffset: sel.anchorOffset,
+          focusNode: sel.focusNode,
+          focusOffset: sel.focusOffset,
+        }
       : null;
 
   let converted = false;
@@ -1587,11 +2691,11 @@ export function convertStandaloneHrLines(
       const onlyTextLike = curNodes.every((n) => n.nodeType === Node.TEXT_NODE);
       const text = onlyTextLike
         ? curNodes
-          .map((n) => n.nodeValue || "")
-          .join("")
-          .replace(/\u200B/g, "")
-          .replace(/\u00A0/g, " ")
-          .trim()
+            .map((n) => n.nodeValue || "")
+            .join("")
+            .replace(/\u200B/g, "")
+            .replace(/\u00A0/g, " ")
+            .trim()
         : "";
       const isCandidate = Boolean(onlyTextLike && HR_LINE_REGEX.test(text));
       const touched = isCandidate && isRangeTouchingNodes(block, curNodes, segStart, endIdx);

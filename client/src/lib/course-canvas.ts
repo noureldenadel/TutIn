@@ -544,7 +544,7 @@ export function flushPendingCanvasSave(courseId: string): void {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...latest, updatedAt: Date.now() }),
         keepalive: true,
-      }).catch(() => {});
+      }).catch(() => { });
     }
     return;
   }
@@ -557,7 +557,7 @@ export function flushPendingCanvasSave(courseId: string): void {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(pendingVp.viewport),
       keepalive: true,
-    }).catch(() => {});
+    }).catch(() => { });
   }
 }
 
@@ -851,14 +851,14 @@ export function layoutCardsInArtboard(
     ordered.reduce((sum, c) => sum + c.height, 0) + (ordered.length - 1) * CANVAS_CARD_GAP;
   const targetCols =
     cardLayout === "single" ||
-    ordered.length <= 2 ||
-    totalStackedH <= CANVAS_ARTBOARD_TARGET_COL_HEIGHT
+      ordered.length <= 2 ||
+      totalStackedH <= CANVAS_ARTBOARD_TARGET_COL_HEIGHT
       ? 1
       : Math.min(
-          CANVAS_ARTBOARD_MAX_COLS,
-          ordered.length,
-          Math.max(2, Math.ceil(totalStackedH / CANVAS_ARTBOARD_TARGET_COL_HEIGHT)),
-        );
+        CANVAS_ARTBOARD_MAX_COLS,
+        ordered.length,
+        Math.max(2, Math.ceil(totalStackedH / CANVAS_ARTBOARD_TARGET_COL_HEIGHT)),
+      );
 
   const startX = group.x + CANVAS_PADDING_X;
   const startY = group.y + CANVAS_ARTBOARD_TOP_PAD;
@@ -1163,7 +1163,7 @@ export function findFreeSlotInGroup(
     cardLayout !== "single" &&
     distinctColCount < CANVAS_ARTBOARD_MAX_COLS &&
     nextYInLastCol - group.y + cardHeight + CANVAS_PADDING_BOTTOM >
-      CANVAS_ARTBOARD_TARGET_COL_HEIGHT;
+    CANVAS_ARTBOARD_TARGET_COL_HEIGHT;
 
   const x = shouldStartNextColumn ? Math.round(lastColMaxRight + CANVAS_CARD_GAP) : rightmostX;
   let y = shouldStartNextColumn ? baseStartY : nextYInLastCol;
@@ -1207,13 +1207,13 @@ export function reconcileCanvasWithNotes(
     !existingState || (existingState.groups.length === 0 && existingState.cards.length === 0);
   const base = existingState
     ? {
-        ...existingState,
-        groups: existingState.groups.map((g) => ({ ...g })),
-        cards: existingState.cards.map((c) => ({ ...c })),
-        edges: existingState.edges.map((e) => ({ ...e })),
-        strokes: existingState.strokes.map((s) => ({ ...s })),
-        dismissedNoteIds: [...existingState.dismissedNoteIds],
-      }
+      ...existingState,
+      groups: existingState.groups.map((g) => ({ ...g })),
+      cards: existingState.cards.map((c) => ({ ...c })),
+      edges: existingState.edges.map((e) => ({ ...e })),
+      strokes: existingState.strokes.map((s) => ({ ...s })),
+      dismissedNoteIds: [...existingState.dismissedNoteIds],
+    }
     : createEmptyCanvasState(courseId);
 
   const noteById = new Map(notes.map((n) => [n.id, n]));
@@ -1304,8 +1304,8 @@ export function reconcileCanvasWithNotes(
   const legacyFlatIds = new Set<string>(
     legacyFlatCandidates.length >= 2
       ? legacyFlatCandidates
-          .filter((c) => !findVideoArtboardGroup(base.groups, c.originLessonIdx!, courseId))
-          .map((c) => c.id)
+        .filter((c) => !findVideoArtboardGroup(base.groups, c.originLessonIdx!, courseId))
+        .map((c) => c.id)
       : [],
   );
   for (const card of base.cards) {
@@ -1644,10 +1644,10 @@ export function applyCardHeightUpdate(
   const nextCards = state.cards.map((c) =>
     c.id === cardId
       ? {
-          ...c,
-          ...(htmlContent !== undefined ? { htmlContent, updatedAt: Date.now() } : {}),
-          height: clampedHeight,
-        }
+        ...c,
+        ...(htmlContent !== undefined ? { htmlContent, updatedAt: Date.now() } : {}),
+        height: clampedHeight,
+      }
       : { ...c },
   );
   const nextStrokes = state.strokes.map((s) => ({
@@ -1849,7 +1849,7 @@ export function tidySelectedCards(state: CourseCanvasState, cardIds: string[]): 
     const ordered = [...selected].sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
     const targetX = sharedGroupId
       ? (nextGroups.find((g) => g.id === sharedGroupId)?.x ?? minX - CANVAS_PADDING_X) +
-        CANVAS_PADDING_X
+      CANVAS_PADDING_X
       : minX;
     let cy = minY;
     for (const c of ordered) {
@@ -2244,21 +2244,21 @@ export function tidyAllCanvasArtboards(
     contentBottom =
       layoutOptions.boardLayout === "masonry"
         ? layoutGroupsInMasonry(
-            customGroups,
-            nextCards,
-            nextStrokes,
-            CANVAS_START_X,
-            customStartY,
-            targetRowWidth,
-          )
+          customGroups,
+          nextCards,
+          nextStrokes,
+          CANVAS_START_X,
+          customStartY,
+          targetRowWidth,
+        )
         : layoutGroupsInWrappedRows(
-            customGroups,
-            nextCards,
-            nextStrokes,
-            CANVAS_START_X,
-            customStartY,
-            targetRowWidth,
-          );
+          customGroups,
+          nextCards,
+          nextStrokes,
+          CANVAS_START_X,
+          customStartY,
+          targetRowWidth,
+        );
   }
 
   const orderedGroups = [...videoGroups, ...customGroups];

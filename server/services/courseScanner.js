@@ -14,6 +14,9 @@ import { parseTsDuration } from '../utils/tsParser.js'
 import { normalizeCuesIntoClauses } from '../utils/aiTranslation.js'
 import {
     loadFullVaultData,
+    loadSubtitleTrackMeta,
+    loadDubTrackMetaByAudioPath,
+    mergeDubTrackMeta,
     readCaptionFile,
     saveCaptionFile,
     normalizeSubtitleSources,
@@ -338,13 +341,16 @@ async function scanDirectoryRecursive(dirPath, onProgress, progressState, course
                             const verMatch = f.match(/-u(\d+)\.[a-z0-9\-]+\.vtt$/i)
                             const version = verMatch ? Number(verMatch[1]) : 1
                             const lang = extractLangCode(f, videoBase) || 'en'
+                            const fullPath = path.join(vaultSubtitlesDir, f)
+                            const sidecarMeta = loadSubtitleTrackMeta(fullPath)
                             return {
-                                filePath: path.join(vaultSubtitlesDir, f),
+                                filePath: fullPath,
                                 fileName: f,
                                 lang,
                                 format: path.extname(f).slice(1),
                                 origin: isGenerated ? 'generated' : 'uploaded',
-                                version
+                                version,
+                                ...(sidecarMeta ? { meta: sidecarMeta } : {})
                             }
                         })
                 } catch { return [] }
@@ -361,12 +367,19 @@ async function scanDirectoryRecursive(dirPath, onProgress, progressState, course
                     for (const f of fs.readdirSync(vaultDubsDir)) {
                         const lang = extractDubLangFromFileName(f, videoBase)
                         if (lang) {
-                            found.push({
-                                filePath: path.join(vaultDubsDir, f),
-                                lang,
-                                language: lang,
-                                status: 'ready'
-                            })
+                            const dubPath = path.join(vaultDubsDir, f)
+                            const sidecarMeta = loadDubTrackMetaByAudioPath(dubPath)
+                            found.push(
+                                mergeDubTrackMeta(
+                                    {
+                                        filePath: dubPath,
+                                        lang,
+                                        language: lang,
+                                        status: 'ready'
+                                    },
+                                    sidecarMeta
+                                )
+                            )
                         }
                     }
                     return found

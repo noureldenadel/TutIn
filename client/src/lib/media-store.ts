@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
-  stripChromiumInlineArtifacts,
-  stripLiveSyntaxArtifacts,
+  normalizeListStructure,
+  stripTransientEditorArtifacts,
 } from "@/components/notes/markdown/note-dom";
 import { API_BASE_URL, apiJson, apiUrl } from "@/lib/api";
 
@@ -14,6 +14,70 @@ const COPIED_MEDIA_STORAGE_KEY = "tutin_copied_vault_media_v1";
 const COPIED_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_COPIED_MEDIA_REFS = 8;
 const THUMB_SAMPLE_DIM = 16;
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
+const GIF_DATA_URL_RE = /^data:image\/gif(?:;[^;,=]+=[^;,]+)*;base64,/i;
+const GIF_URL_RE = /^(?:https?:\/\/|\/api\/notes\/media\/)[^\s?#]+\.gif(?:[?#]\S*)?$/i;
+
+export function isSupportedImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || IMAGE_FILE_EXT_RE.test(file.name);
+}
+
+export function isGifFile(file: File): boolean {
+  return file.type === "image/gif" || /\.gif$/i.test(file.name);
+}
+
+export function isLikelyGifUrl(rawSrc: string | undefined | null): boolean {
+  if (typeof rawSrc !== "string") return false;
+  const trimmed = rawSrc.trim();
+  return GIF_DATA_URL_RE.test(trimmed) || GIF_URL_RE.test(trimmed);
+}
+
+/**
+ * Extracts deduplicated image files from a clipboard or drag/drop `DataTransfer`,
+ * prioritizing animated GIF files ahead of static bitmap (`image/png`) entries.
+ */
+export function extractImageFilesFromDataTransfer(dt: DataTransfer | null | undefined): File[] {
+  if (!dt) return [];
+  const collected: File[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (file: File | null) => {
+    if (!file || !isSupportedImageFile(file)) return;
+    const key = `${file.name}:${file.size}:${file.type}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    collected.push(file);
+  };
+
+  if (dt.items) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file && (item.type.startsWith("image/") || isSupportedImageFile(file))) {
+          pushUnique(file);
+        }
+      }
+    }
+  }
+  if (dt.files) {
+    for (const file of Array.from(dt.files)) {
+      pushUnique(file);
+    }
+  }
+  collected.sort((a, b) => Number(isGifFile(b)) - Number(isGifFile(a)));
+  return collected;
+}
+
+async function isGifBlob(blob: Blob, filename?: string): Promise<boolean> {
+  if (blob.type === "image/gif") return true;
+  if (filename && /\.gif$/i.test(filename)) return true;
+  if (blob.size < 6) return false;
+  try {
+    const header = await blob.slice(0, 6).text();
+    return header === "GIF87a" || header === "GIF89a";
+  } catch {
+    return false;
+  }
+}
 
 interface CopiedVaultMediaRef {
   vaultUri: string;
@@ -114,10 +178,9 @@ export async function verifyVaultMediaExists(vaultUri: string): Promise<boolean>
   }
 }
 
-export function extractSameCourseVaultImageUrisFromHtml(
+function parseIsolatedClipboardImages(
   rawHtml: string | undefined | null,
-  targetCourseId?: string,
-): string[] | null {
+): HTMLImageElement[] | null {
   if (!rawHtml || typeof DOMParser === "undefined") return null;
   const startMarker = "<!--StartFragment-->";
   const endMarker = "<!--EndFragment-->";
@@ -136,9 +199,20 @@ export function extractSameCourseVaultImageUrisFromHtml(
   const leftoverText = (doc.body.textContent || "").replace(/[\u00A0\u200B]/g, "").trim();
   if (leftoverText.length > 0) return null;
 
-  if (doc.body.querySelector("hr, pre, table, input, ul, ol, blockquote, h1, h2, h3, h4, h5, h6")) {
+  if (
+    doc.body.querySelector("hr, pre, table, input, ul, ol, li, blockquote, h1, h2, h3, h4, h5, h6")
+  ) {
     return null;
   }
+  return imgs;
+}
+
+export function extractSameCourseVaultImageUrisFromHtml(
+  rawHtml: string | undefined | null,
+  targetCourseId?: string,
+): string[] | null {
+  const imgs = parseIsolatedClipboardImages(rawHtml);
+  if (!imgs) return null;
 
   const uris: string[] = [];
   for (const img of imgs) {
@@ -150,6 +224,98 @@ export function extractSameCourseVaultImageUrisFromHtml(
     uris.push(vaultUri);
   }
   return uris.length > 0 ? uris : null;
+}
+
+function extractIsolatedAnimatedGifSources(rawHtml: string | undefined | null): string[] | null {
+  const imgs = parseIsolatedClipboardImages(rawHtml);
+  if (!imgs) return null;
+  const srcs: string[] = [];
+  for (const img of imgs) {
+    const rawCandidate = (
+      img.getAttribute("data-media-uri") ||
+      img.getAttribute("src") ||
+      ""
+    ).trim();
+    if (!isLikelyGifUrl(rawCandidate)) return null;
+    srcs.push(rawCandidate);
+  }
+  return srcs.length > 0 ? srcs : null;
+}
+
+export function hasAnimatedGifHtmlCandidate(rawHtml: string | undefined | null): boolean {
+  return Boolean(extractIsolatedAnimatedGifSources(rawHtml));
+}
+
+export async function tryImportGifUrlToVault(
+  rawUrl: string,
+  courseId?: string,
+): Promise<string | null> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  if (GIF_DATA_URL_RE.test(trimmed)) {
+    return await saveMediaDataUrl(trimmed, courseId, "pasted.gif");
+  }
+
+  const isLocalApi = trimmed.startsWith("/api/notes/media/");
+  let safeHttpHref: string | null = null;
+  if (!isLocalApi) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        safeHttpHref = parsed.href;
+      }
+    } catch {
+      return null;
+    }
+    if (!safeHttpHref) return null;
+  }
+
+  const fetchTarget = isLocalApi ? apiUrl(trimmed) : safeHttpHref!;
+  try {
+    const res = await fetch(fetchTarget);
+    if (res.ok) {
+      const blob = await res.blob();
+      if (await isGifBlob(blob, trimmed)) {
+        return await saveMediaBlob(blob, courseId, "pasted.gif");
+      }
+    } else if (isLocalApi) {
+      return null;
+    }
+  } catch {
+    if (isLocalApi) return null;
+  }
+
+  return safeHttpHref;
+}
+
+/**
+ * Resolves isolated image clipboard HTML to usable note/canvas URIs:
+ * first reuses verified same-course vault URIs, then imports isolated animated GIF sources
+ * (cross-course vault `.gif`, `data:image/gif`, or remote `.gif` URLs) so browsers' static
+ * `image/png` clipboard snapshots don't replace animated GIFs.
+ */
+export async function resolveClipboardImageUrisFromHtml(
+  rawHtml: string | undefined | null,
+  courseId?: string,
+): Promise<string[] | null> {
+  if (!rawHtml) return null;
+
+  const sameCourseUris = extractSameCourseVaultImageUrisFromHtml(rawHtml, courseId);
+  if (sameCourseUris && sameCourseUris.length > 0) {
+    const checks = await Promise.all(sameCourseUris.map((uri) => verifyVaultMediaExists(uri)));
+    if (checks.every(Boolean)) {
+      return sameCourseUris;
+    }
+  }
+
+  const gifSources = extractIsolatedAnimatedGifSources(rawHtml);
+  if (!gifSources || gifSources.length === 0) return null;
+  const resolved = await Promise.all(
+    gifSources.map((src) => tryImportGifUrlToVault(src, courseId)),
+  );
+  const valid = resolved.filter((uri): uri is string => Boolean(uri));
+  return valid.length > 0 ? valid : null;
 }
 
 function readCopiedMediaRefs(): CopiedVaultMediaRef[] {
@@ -376,12 +542,27 @@ async function getBlobFromDb(id: string): Promise<Blob | null> {
   }
 }
 
-export function compressImageFileToBlob(
+export const NOTE_SCREENSHOT_MAX_WIDTH = 1920;
+export const NOTE_SCREENSHOT_QUALITY = 0.92;
+
+export function canvasToPreferredDataUrl(
+  canvas: HTMLCanvasElement,
+  quality = NOTE_SCREENSHOT_QUALITY,
+): string {
+  const webp = canvas.toDataURL("image/webp", quality);
+  if (webp.startsWith("data:image/webp")) return webp;
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
+export async function compressImageFileToBlob(
   file: Blob,
-  maxWidth = 1200,
-  quality = 0.85,
+  maxWidth = NOTE_SCREENSHOT_MAX_WIDTH,
+  quality = NOTE_SCREENSHOT_QUALITY,
 ): Promise<Blob> {
-  return new Promise((resolve) => {
+  if (await isGifBlob(file)) {
+    return file.type === "image/gif" ? file : new Blob([file], { type: "image/gif" });
+  }
+  return await new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
@@ -403,6 +584,8 @@ export function compressImageFileToBlob(
         resolve(file);
         return;
       }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, width, height);
       canvas.toBlob((blob) => resolve(blob ?? file), "image/webp", quality);
     };
@@ -454,12 +637,15 @@ export async function saveMediaBlob(
   courseId?: string,
   filename?: string,
 ): Promise<string> {
-  if (courseId) {
+  const isGif = await isGifBlob(blob, filename);
+  if (courseId && !isGif) {
     const reusedUri = await findReusableCopiedVaultMediaForBlob(blob, courseId);
     if (reusedUri) return reusedUri;
   }
-  const compressed = await compressImageFileToBlob(blob);
-  const dataUrl = await blobToDataUrl(compressed);
+  const sourceBlob =
+    isGif && blob.type !== "image/gif" ? new Blob([blob], { type: "image/gif" }) : blob;
+  const prepared = isGif ? sourceBlob : await compressImageFileToBlob(sourceBlob);
+  const dataUrl = await blobToDataUrl(prepared);
   return uploadMediaDataUrlToVault(dataUrl, courseId, filename);
 }
 
@@ -569,44 +755,12 @@ export async function hydrateContainerMedia(container: HTMLElement): Promise<voi
 }
 
 export function serializeContainerMediaHtml(container: HTMLElement): string {
-  const liveInputs = Array.from(container.querySelectorAll('input[type="checkbox"]'));
+  const liveInputs = Array.from(
+    container.querySelectorAll('input[type="checkbox"]'),
+  ) as HTMLInputElement[];
   const clone = container.cloneNode(true) as HTMLElement;
-  stripLiveSyntaxArtifacts(clone);
-  stripChromiumInlineArtifacts(clone, false);
-  clone.querySelectorAll("img.is-selected, img.is-range-selected").forEach((img) => {
-    img.classList.remove("is-selected", "is-range-selected");
-  });
-  clone.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
-  clone.querySelectorAll("[data-note-image-block]").forEach((el) => {
-    el.removeAttribute("contenteditable");
-  });
-  clone.querySelectorAll('p[data-image-tail="true"]').forEach((p) => {
-    const text = (p.textContent || "")
-      .replace(/\u00A0/g, "")
-      .replace(/\u200B/g, "")
-      .trim();
-    const hasContent = Boolean(text) || Boolean(p.querySelector("img, hr, pre, ul, ol"));
-    if (!hasContent) {
-      p.remove();
-    } else {
-      p.removeAttribute("data-image-tail");
-    }
-  });
-
-  const clonedInputs = Array.from(clone.querySelectorAll('input[type="checkbox"]'));
-  clonedInputs.forEach((input, idx) => {
-    const live = liveInputs[idx] as HTMLInputElement | undefined;
-    const isChecked = live ? live.checked : (input as HTMLInputElement).hasAttribute("checked");
-    if (isChecked) {
-      input.setAttribute("checked", "");
-    } else {
-      input.removeAttribute("checked");
-    }
-    const li = input.closest("li[data-task]");
-    if (li) {
-      li.setAttribute("data-checked", String(isChecked));
-    }
-  });
+  stripTransientEditorArtifacts(clone, liveInputs);
+  normalizeListStructure(clone);
 
   const walker = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
   const toRemove: Node[] = [];

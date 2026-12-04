@@ -7,8 +7,10 @@ import {
   type DubVoiceEngine,
   type DubVoiceGender,
 } from "@/lib/app-settings";
-import { fetchCourseCurriculum, type SubtitleSource } from "@/lib/course-lessons";
+import { fetchCourseCurriculum, type DubTrackMeta, type SubtitleSource } from "@/lib/course-lessons";
 import { getLanguageLabel, normalizeLanguageCode } from "@/lib/languages";
+
+export type { DubTrackMeta };
 
 export interface TranscriptProgressUpdate {
   step: string;
@@ -28,21 +30,6 @@ export interface TranscriptJobStep {
   label: string;
   detail?: string | undefined;
   status: "running" | "done";
-}
-
-export interface DubTrackMeta {
-  language: string;
-  engine?: DubVoiceEngine | undefined;
-  bgMode?: DubBackgroundMode | undefined;
-  voiceGender?: DubVoiceGender | undefined;
-  ttsModel?: string | null | undefined;
-  backgroundModel?: string | null | undefined;
-  pipeline?: string | null | undefined;
-  generationSeconds?: number | null | undefined;
-  sourceTranscriptFile?: string | null | undefined;
-  transcriptionModel?: string | null | undefined;
-  translationModel?: string | null | undefined;
-  generatedAt?: string | null | undefined;
 }
 
 export interface TranscriptJobItem {
@@ -778,6 +765,24 @@ export async function setSubtitleTrackMaster(
   return data.subtitleSources ?? [];
 }
 
+export async function deleteDubTrack(
+  videoId: string,
+  lang: string,
+  courseId?: string,
+): Promise<DubTrackMeta[]> {
+  const res = await fetch(
+    apiUrl(`/api/dub/video/${encodeURIComponent(videoId)}?lang=${encodeURIComponent(lang)}`),
+    { method: "DELETE" },
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || "Failed to delete dub track");
+  }
+  const data = (await res.json()) as { tracks?: DubTrackMeta[] };
+  notifyDubUpdated(videoId, courseId);
+  return data.tracks ?? [];
+}
+
 export async function setSubtitleTrackSource(
   videoId: string,
   trackId: string | null,
@@ -797,6 +802,24 @@ export async function setSubtitleTrackSource(
   return data.subtitleSources ?? [];
 }
 
+export async function deleteDubTrack(
+  videoId: string,
+  lang: string,
+  courseId?: string,
+): Promise<DubTrackMeta[]> {
+  const res = await fetch(
+    apiUrl(`/api/dub/video/${encodeURIComponent(videoId)}?lang=${encodeURIComponent(lang)}`),
+    { method: "DELETE" },
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || "Failed to delete dub track");
+  }
+  const data = (await res.json()) as { tracks?: DubTrackMeta[] };
+  notifyDubUpdated(videoId, courseId);
+  return data.tracks ?? [];
+}
+
 export async function deleteSubtitleTrack(
   videoId: string,
   trackId: string,
@@ -813,6 +836,24 @@ export async function deleteSubtitleTrack(
   const data = (await res.json()) as { subtitleSources?: SubtitleSource[] };
   notifyTranscriptUpdated(videoId, courseId);
   return data.subtitleSources ?? [];
+}
+
+export async function deleteDubTrack(
+  videoId: string,
+  lang: string,
+  courseId?: string,
+): Promise<DubTrackMeta[]> {
+  const res = await fetch(
+    apiUrl(`/api/dub/video/${encodeURIComponent(videoId)}?lang=${encodeURIComponent(lang)}`),
+    { method: "DELETE" },
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || "Failed to delete dub track");
+  }
+  const data = (await res.json()) as { tracks?: DubTrackMeta[] };
+  notifyDubUpdated(videoId, courseId);
+  return data.tracks ?? [];
 }
 
 // ── Global Background Job Queue (Syncs Player & Curriculum Manager) ──

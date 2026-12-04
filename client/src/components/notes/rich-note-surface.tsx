@@ -37,6 +37,7 @@ import {
   activateHorizontalRuleAtClient,
   applyImageBlockAlignment,
   applyInlineMarkdownAtCaret,
+  clampTripleClickSelection,
   applyMarkdownOnBackspace,
   applyMarkdownOnDelete,
   applyMarkdownOnEnter,
@@ -47,17 +48,28 @@ import {
   extractRangeClipboardPayload,
   findHorizontalRuleAtClientY,
   getCaretBookmark,
+  getClosestBlock,
+  getEditableScope,
   getTopLevelBlock,
   findPrefixBlockInGutter,
   handleMarkdownDelimiterBackspace,
   handleMarkdownDelimiterKeyDown,
+  hasOwnInlineContent,
   hasVisibleContent,
   inferImageAlignmentFromContext,
+  isCaretAtBlockBoundaryEnd,
+  isCaretAtBlockBoundaryStart,
+  isCaretAtEndOfScope,
+  isCaretAtStartOfScope,
   isImageBlockElement,
   isInsideMarkdownSyntax,
+  mergeListWithAdjacentSiblings,
   moveCaretOutOfImageBlock,
   normalizeEditorImageBlocks,
+  normalizeEmptyBreak,
   normalizeEmptyEditorOnMount,
+  normalizeListStructure,
+  normalizePasteSelectionRange,
   placeCaretAtEnd,
   placeCaretAtStart,
   placeCaretInEditableBlockAtY,
@@ -73,8 +85,10 @@ import {
   sanitizeClipboardHtml,
   sanitizeHttpUrl,
   sanitizeStoredNoteHtml,
+  splitListAroundItem,
   stripChromiumInlineArtifacts,
   stripSyntaxBeforeExecCommand,
+  stripZeroWidth,
   syncImageBlockAlignments,
   syncImageTailParagraphs,
   syncLiveMarkdownSyntax,
@@ -82,19 +96,26 @@ import {
   toggleTaskCheckboxElement,
   toggleTaskListCommand,
   unwrapEmptyInlinePairOnSpace,
+  unwrapParagraphsInListItems,
   wrapSelectionAsLink,
 } from "@/components/notes/note-markdown";
 import { copyImageToClipboard } from "@/lib/clipboard";
 import {
+  NOTE_SCREENSHOT_MAX_WIDTH,
+  canvasToPreferredDataUrl,
+  extractImageFilesFromDataTransfer,
   extractSameCourseVaultImageUrisFromHtml,
+  hasAnimatedGifHtmlCandidate,
   hydrateContainerMedia,
+  isGifFile,
   isMediaUri,
+  isSupportedImageFile,
+  resolveClipboardImageUrisFromHtml,
   resolveMediaUrl,
   saveMediaDataUrl,
   saveMediaFile,
   serializeContainerMediaHtml,
   useResolvedNoteHtml,
-  verifyVaultMediaExists,
 } from "@/lib/media-store";
 import {
   inspectAppContextTarget,
@@ -107,9 +128,6 @@ import {
   type SpellcheckSurfaceController,
 } from "@/lib/spellcheck-highlights";
 import { cn } from "@/lib/utils";
-
-const MAX_CROP_WIDTH = 1200;
-const MAX_CROP_HEIGHT = 800;
 
 export interface RichNoteSurfaceProps {
   courseId?: string | undefined;
@@ -250,6 +268,9 @@ export function RichNoteHtmlContent({
   const safeHtml = useMemo(() => sanitizeStoredNoteHtml(html), [html]);
   const resolvedHtml = useResolvedNoteHtml(safeHtml);
   const contentRef = useRef<HTMLDivElement>(null);
+  const readTripleClickTargetRef = useRef<Node | null>(null);
+  const readTripleClickTimerRef = useRef<number | null>(null);
+  const isReadDraggingRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<{
     state: StandaloneContextMenuState;
     sourceEvent: React.MouseEvent<HTMLDivElement>;
@@ -259,8 +280,6 @@ export function RichNoteHtmlContent({
     const root = contentRef.current;
     if (!root) return;
     const imgs = Array.from(root.getElementsByTagName("img"));
-    if (imgs.length === 0) return;
-
     const cleanups: Array<() => void> = [];
     for (const img of imgs) {
       img.loading = "lazy";
@@ -286,14 +305,27 @@ export function RichNoteHtmlContent({
         img.classList.remove("is-range-selected");
       });
       return () => {
+        if (readTripleClickTimerRef.current !== null) {
+          window.clearTimeout(readTripleClickTimerRef.current);
+          readTripleClickTimerRef.current = null;
+        }
         for (const dispose of cleanups) dispose();
       };
     }
 
-    const sync = () => syncRangeSelectedImages(root);
+    const sync = () => {
+      if (readTripleClickTargetRef.current && !isReadDraggingRef.current) {
+        clampTripleClickSelection(root, readTripleClickTargetRef.current);
+      }
+      syncRangeSelectedImages(root);
+    };
     sync();
     document.addEventListener("selectionchange", sync);
     return () => {
+      if (readTripleClickTimerRef.current !== null) {
+        window.clearTimeout(readTripleClickTimerRef.current);
+        readTripleClickTimerRef.current = null;
+      }
       document.removeEventListener("selectionchange", sync);
       for (const dispose of cleanups) dispose();
       root.querySelectorAll("img.is-range-selected").forEach((img) => {
@@ -314,6 +346,39 @@ export function RichNoteHtmlContent({
         )}
         dir="auto"
         onDoubleClick={onDoubleClick}
+        onMouseDown={(e) => {
+          if (!selectable || e.button !== 0) return;
+          if (readTripleClickTimerRef.current !== null) {
+            window.clearTimeout(readTripleClickTimerRef.current);
+            readTripleClickTimerRef.current = null;
+          }
+          isReadDraggingRef.current = false;
+          readTripleClickTargetRef.current = e.detail >= 3 ? (e.target as Node) : null;
+        }}
+        onMouseMove={(e) => {
+          if (!selectable || e.buttons !== 1) return;
+          isReadDraggingRef.current = true;
+          readTripleClickTargetRef.current = null;
+        }}
+        onMouseUp={() => {
+          if (
+            selectable &&
+            !isReadDraggingRef.current &&
+            readTripleClickTargetRef.current &&
+            contentRef.current
+          ) {
+            clampTripleClickSelection(contentRef.current, readTripleClickTargetRef.current);
+            syncRangeSelectedImages(contentRef.current);
+          }
+          if (readTripleClickTimerRef.current !== null) {
+            window.clearTimeout(readTripleClickTimerRef.current);
+          }
+          readTripleClickTimerRef.current = window.setTimeout(() => {
+            readTripleClickTargetRef.current = null;
+            isReadDraggingRef.current = false;
+            readTripleClickTimerRef.current = null;
+          }, 0);
+        }}
         onCopy={(e) => {
           if (!selectable) return;
           writeSelectionRangeToClipboardEvent(e, contentRef.current);
@@ -570,7 +635,7 @@ function InPlaceImageCropOverlay({
     const srcH = Math.min(nh - srcY, Math.max(1, Math.round((crop.height / 100) * nh)));
     if (srcW <= 0 || srcH <= 0) return;
 
-    const scale = Math.min(1, MAX_CROP_WIDTH / srcW, MAX_CROP_HEIGHT / srcH);
+    const scale = Math.min(1, NOTE_SCREENSHOT_MAX_WIDTH / srcW, NOTE_SCREENSHOT_MAX_WIDTH / srcH);
     const destW = Math.max(1, Math.round(srcW * scale));
     const destH = Math.max(1, Math.round(srcH * scale));
 
@@ -583,7 +648,7 @@ function InPlaceImageCropOverlay({
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, destW, destH);
     try {
-      onApplyCrop(canvas.toDataURL("image/jpeg", 0.9), true);
+      onApplyCrop(canvasToPreferredDataUrl(canvas), true);
     } catch {
       toast.error("Cannot crop this external image due to origin restrictions.");
     }
@@ -1011,6 +1076,278 @@ function insertImageBlockCleanly(
   return { caretTarget: resolvePostImageCaretTarget(ed, imgWrapper) };
 }
 
+const PASTE_BLOCK_TAGS = new Set([
+  "p",
+  "div",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "blockquote",
+  "pre",
+  "ul",
+  "ol",
+  "hr",
+]);
+
+function isRangeCoveringBlockEdges(
+  block: HTMLElement,
+  range: Range,
+  edge: "start" | "end",
+): boolean {
+  const probe = document.createRange();
+  if (edge === "start") {
+    probe.setStart(range.startContainer, range.startOffset);
+    probe.collapse(true);
+    return isCaretAtBlockBoundaryStart(block, probe) || isCaretAtStartOfScope(block, probe);
+  }
+  probe.setStart(range.endContainer, range.endOffset);
+  probe.collapse(true);
+  return isCaretAtBlockBoundaryEnd(block, probe) || isCaretAtEndOfScope(block, probe);
+}
+
+function toBlockReplacementNodes(probe: HTMLElement): HTMLElement[] {
+  const blocks: HTMLElement[] = [];
+  let inlineParagraph: HTMLParagraphElement | null = null;
+
+  const flushInline = () => {
+    if (!inlineParagraph) return;
+    if (
+      stripZeroWidth((inlineParagraph.textContent || "").replace(/\u00A0/g, " ")).trim().length >
+        0 ||
+      inlineParagraph.querySelector("img, br")
+    ) {
+      blocks.push(inlineParagraph);
+    }
+    inlineParagraph = null;
+  };
+
+  for (const child of Array.from(probe.childNodes)) {
+    if (
+      child.nodeType === Node.ELEMENT_NODE &&
+      PASTE_BLOCK_TAGS.has((child as HTMLElement).tagName.toLowerCase())
+    ) {
+      flushInline();
+      blocks.push(child as HTMLElement);
+      continue;
+    }
+    if (
+      child.nodeType === Node.TEXT_NODE &&
+      stripZeroWidth((child.nodeValue || "").replace(/\u00A0/g, " ")).trim().length === 0
+    ) {
+      if (inlineParagraph) {
+        inlineParagraph.appendChild(child);
+      }
+      continue;
+    }
+    if (!inlineParagraph) {
+      inlineParagraph = document.createElement("p");
+    }
+    inlineParagraph.appendChild(child);
+  }
+  flushInline();
+  return blocks;
+}
+
+function replaceListItemsWithPastedLists(
+  parentList: HTMLElement,
+  selectedLis: HTMLElement[],
+  pastedLists: Array<HTMLUListElement | HTMLOListElement>,
+): HTMLElement | null {
+  const firstLi = selectedLis[0];
+  if (!firstLi) return null;
+  for (const extraLi of selectedLis.slice(1)) {
+    extraLi.remove();
+  }
+
+  let lastPastedLi: HTMLElement | null = null;
+  for (const pl of pastedLists) {
+    const directLis = Array.from(pl.children).filter((c): c is HTMLElement => c.tagName === "LI");
+    if (directLis.length > 0) lastPastedLi = directLis[directLis.length - 1]!;
+  }
+
+  if (
+    pastedLists.length === 1 &&
+    pastedLists[0]!.tagName === parentList.tagName &&
+    pastedLists[0]!.hasAttribute("data-task-list") === parentList.hasAttribute("data-task-list")
+  ) {
+    for (const item of Array.from(pastedLists[0]!.children)) {
+      parentList.insertBefore(item, firstLi);
+    }
+    firstLi.remove();
+    return lastPastedLi;
+  }
+
+  splitListAroundItem(parentList, firstLi, pastedLists);
+  for (const pl of pastedLists) {
+    if (pl.isConnected) mergeListWithAdjacentSiblings(pl);
+  }
+  return lastPastedLi;
+}
+
+function placeCaretAtEndOfInsertedBlocks(ed: HTMLElement, inserted: HTMLElement[]): void {
+  const last = inserted[inserted.length - 1];
+  if (!last || !last.isConnected) return;
+  const tag = last.tagName.toLowerCase();
+  if (tag === "hr" || last.hasAttribute(NOTE_IMAGE_BLOCK_ATTR)) {
+    const nextEl = last.nextElementSibling as HTMLElement | null;
+    if (
+      nextEl &&
+      nextEl.tagName.toLowerCase() !== "hr" &&
+      !nextEl.hasAttribute(NOTE_IMAGE_BLOCK_ATTR)
+    ) {
+      placeCaretAtStart(resolveFocusTarget(nextEl, "start"));
+      return;
+    }
+    const afterLast = ed.ownerDocument.createElement("p");
+    afterLast.appendChild(ed.ownerDocument.createElement("br"));
+    last.parentNode?.insertBefore(afterLast, last.nextSibling);
+    placeCaretAtStart(afterLast);
+    return;
+  }
+  placeCaretAtEnd(resolveFocusTarget(last, "end"));
+}
+
+function tryReplaceWholeBlocksOnPaste(
+  ed: HTMLDivElement,
+  range: Range,
+  cleanHtml: string,
+): HTMLElement[] | null {
+  const probe = document.createElement("div");
+  probe.innerHTML = cleanHtml;
+  const meaningful = Array.from(probe.childNodes).filter(
+    (n) =>
+      n.nodeType !== Node.TEXT_NODE ||
+      stripZeroWidth((n.nodeValue || "").replace(/\u00A0/g, " ")).trim().length > 0,
+  );
+  if (meaningful.length === 0) return null;
+
+  const hasBlockPayload = meaningful.some(
+    (n) =>
+      n.nodeType === Node.ELEMENT_NODE &&
+      PASTE_BLOCK_TAGS.has((n as HTMLElement).tagName.toLowerCase()),
+  );
+  if (!hasBlockPayload) return null;
+
+  const startBlock = getClosestBlock(range.startContainer, ed);
+  const endBlock = getClosestBlock(range.endContainer, ed);
+  if (!startBlock || !endBlock) return null;
+
+  if (
+    startBlock.tagName === "LI" &&
+    endBlock.tagName === "LI" &&
+    startBlock.parentElement === endBlock.parentElement &&
+    startBlock.parentElement &&
+    ["UL", "OL"].includes(startBlock.parentElement.tagName)
+  ) {
+    const parentList = startBlock.parentElement;
+    const isCollapsedEmptyLi =
+      range.collapsed &&
+      !hasOwnInlineContent(startBlock) &&
+      !startBlock.querySelector(":scope > ul, :scope > ol");
+    const isWholeLiRange =
+      !range.collapsed &&
+      isRangeCoveringBlockEdges(startBlock, range, "start") &&
+      isRangeCoveringBlockEdges(endBlock, range, "end");
+
+    if (isCollapsedEmptyLi || isWholeLiRange) {
+      const directItems = Array.from(parentList.children).filter(
+        (c): c is HTMLElement => c.tagName === "LI",
+      );
+      const startIdx = directItems.indexOf(startBlock);
+      const endIdx = directItems.indexOf(endBlock);
+      if (startIdx >= 0 && endIdx >= startIdx) {
+        const selectedLis = directItems.slice(startIdx, endIdx + 1);
+        const allLists = meaningful.every(
+          (n) => n.nodeType === Node.ELEMENT_NODE && ["UL", "OL"].includes((n as Element).tagName),
+        );
+        if (allLists) {
+          const lastLi = replaceListItemsWithPastedLists(
+            parentList,
+            selectedLis,
+            meaningful as Array<HTMLUListElement | HTMLOListElement>,
+          );
+          return lastLi ? [lastLi] : [];
+        }
+
+        if (isCollapsedEmptyLi) {
+          return null;
+        }
+
+        const firstEl = meaningful.length === 1 ? (meaningful[0] as HTMLElement) : null;
+        const firstTag = firstEl?.tagName?.toLowerCase();
+        if (
+          firstEl &&
+          (firstTag === "p" || firstTag === "div") &&
+          !firstEl.hasAttribute(NOTE_IMAGE_BLOCK_ATTR) &&
+          !selectedLis.some((li) => li.querySelector(":scope > ul, :scope > ol"))
+        ) {
+          for (const extraLi of selectedLis.slice(1)) {
+            extraLi.remove();
+          }
+          const scope = getEditableScope(startBlock);
+          while (scope.firstChild) scope.firstChild.remove();
+          while (firstEl.firstChild) scope.appendChild(firstEl.firstChild);
+          normalizeEmptyBreak(scope);
+          return [startBlock];
+        }
+
+        if (!selectedLis.some((li) => li.querySelector(":scope > ul, :scope > ol"))) {
+          const blocks = toBlockReplacementNodes(probe);
+          if (blocks.length === 0) return null;
+          for (const extraLi of selectedLis.slice(1)) {
+            extraLi.remove();
+          }
+          splitListAroundItem(parentList, startBlock, blocks);
+          return blocks;
+        }
+      }
+    }
+    return null;
+  }
+
+  if (startBlock.parentElement === ed && endBlock.parentElement === ed) {
+    const startTag = startBlock.tagName.toLowerCase();
+    const isCollapsedEmptyBlock =
+      range.collapsed &&
+      (startTag === "p" || startTag === "div") &&
+      !startBlock.hasAttribute(NOTE_IMAGE_BLOCK_ATTR) &&
+      !hasVisibleContent(startBlock) &&
+      !startBlock.querySelector("img, hr, pre, ul, ol");
+    const isWholeTopBlockRange =
+      !range.collapsed &&
+      isRangeCoveringBlockEdges(startBlock, range, "start") &&
+      isRangeCoveringBlockEdges(endBlock, range, "end");
+
+    if (isCollapsedEmptyBlock || isWholeTopBlockRange) {
+      const siblingNodes: Node[] = [];
+      let walk: Node | null = startBlock;
+      while (walk) {
+        siblingNodes.push(walk);
+        if (walk === endBlock) break;
+        walk = walk.nextSibling;
+      }
+      if (siblingNodes[siblingNodes.length - 1] !== endBlock) return null;
+
+      const blocks = toBlockReplacementNodes(probe);
+      if (blocks.length === 0) return null;
+
+      const insertAnchor = endBlock.nextSibling;
+      for (const n of siblingNodes) {
+        n.parentNode?.removeChild(n);
+      }
+      for (const block of blocks) {
+        ed.insertBefore(block, insertAnchor);
+      }
+      return blocks;
+    }
+  }
+
+  return null;
+}
+
 export function RichNoteSurface({
   courseId,
   content,
@@ -1050,6 +1387,8 @@ export function RichNoteSurface({
   const forcePlainPasteRef = useRef(false);
   const blurTimeoutRef = useRef<number | null>(null);
   const isMouseDraggingRef = useRef(false);
+  const tripleClickTargetRef = useRef<Node | null>(null);
+  const tripleClickResetTimerRef = useRef<number | null>(null);
   const isSyncingLiveSyntaxRef = useRef(false);
   const prefixRevealStateRef = useRef<{
     forcedBlocks: Set<HTMLElement>;
@@ -1089,6 +1428,10 @@ export function RichNoteSurface({
     return () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      if (tripleClickResetTimerRef.current !== null) {
+        window.clearTimeout(tripleClickResetTimerRef.current);
+        tripleClickResetTimerRef.current = null;
+      }
       if (blurTimeoutRef.current !== null) {
         window.clearTimeout(blurTimeoutRef.current);
         blurTimeoutRef.current = null;
@@ -1539,10 +1882,8 @@ export function RichNoteSurface({
 
   const tryPasteSameCourseVaultImages = useCallback(
     async (rawHtml: string, explicitRange?: Range | null): Promise<boolean> => {
-      const uris = extractSameCourseVaultImageUrisFromHtml(rawHtml, courseIdRef.current);
+      const uris = await resolveClipboardImageUrisFromHtml(rawHtml, courseIdRef.current);
       if (!uris || uris.length === 0) return false;
-      const checks = await Promise.all(uris.map((uri) => verifyVaultMediaExists(uri)));
-      if (checks.some((exists) => !exists)) return false;
 
       const ed = editorRef.current;
       if (!ed) return false;
@@ -1590,7 +1931,102 @@ export function RichNoteSurface({
         }
       }
       syncImageTailParagraphs(ed);
+      normalizeListStructure(ed, { preserveSelection: true });
       reconcileActiveMarkdownSyntax(ed);
+      syncLiveMarkdownSyntax(ed);
+      handleInput();
+      triggerWritingActivity();
+    },
+    [captureUndoSnapshot, handleInput, triggerWritingActivity],
+  );
+
+  const finalizePastedDom = useCallback(
+    (ed: HTMLDivElement) => {
+      stripChromiumInlineArtifacts(ed, true);
+      unwrapParagraphsInListItems(ed);
+      normalizeListStructure(ed, { preserveSelection: true, mergeAdjacent: true });
+      normalizeEditorImageBlocks(ed);
+      syncImageTailParagraphs(ed);
+      syncLiveMarkdownSyntax(ed);
+      handleInput();
+      void hydrateContainerMedia(ed);
+      triggerWritingActivity();
+    },
+    [handleInput, triggerWritingActivity],
+  );
+
+  const insertCleanHtmlIntoEditor = useCallback(
+    (ed: HTMLDivElement, cleanHtml: string) => {
+      captureUndoSnapshot(true);
+      stripSyntaxBeforeExecCommand(ed);
+
+      const norm = normalizePasteSelectionRange(ed);
+      if (norm) {
+        const replacedBlocks = tryReplaceWholeBlocksOnPaste(ed, norm.range, cleanHtml);
+        if (replacedBlocks) {
+          placeCaretAtEndOfInsertedBlocks(ed, replacedBlocks);
+          finalizePastedDom(ed);
+          return;
+        }
+      }
+
+      const sel = window.getSelection();
+      const applied =
+        typeof document.execCommand === "function" &&
+        document.execCommand("insertHTML", false, cleanHtml);
+      if (!applied && sel && sel.rangeCount > 0) {
+        const r = sel.getRangeAt(0);
+        r.deleteContents();
+        const fragment = r.createContextualFragment(cleanHtml);
+        const lastInserted = fragment.lastChild;
+        r.insertNode(fragment);
+        if (lastInserted) {
+          const next = document.createRange();
+          next.setStartAfter(lastInserted);
+          next.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(next);
+        }
+      }
+
+      finalizePastedDom(ed);
+    },
+    [captureUndoSnapshot, finalizePastedDom],
+  );
+
+  const insertPlainTextIntoEditor = useCallback(
+    (ed: HTMLDivElement, rawPlainText: string) => {
+      if (!rawPlainText) return;
+      captureUndoSnapshot(true);
+      stripSyntaxBeforeExecCommand(ed);
+      const norm = normalizePasteSelectionRange(ed);
+
+      let textToInsert = rawPlainText;
+      if (
+        norm &&
+        !norm.range.collapsed &&
+        norm.wasSpilledToNextBlock &&
+        /^(?:[\s\S]*?)[^\r\n]\r?\n$/.test(rawPlainText)
+      ) {
+        textToInsert = rawPlainText.replace(/\r?\n$/, "");
+      }
+
+      const applied =
+        typeof document.execCommand === "function" &&
+        document.execCommand("insertText", false, textToInsert);
+      if (!applied) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const textNode = document.createTextNode(textToInsert);
+          range.insertNode(textNode);
+          range.setStart(textNode, textToInsert.length);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
       syncLiveMarkdownSyntax(ed);
       handleInput();
       triggerWritingActivity();
@@ -1604,14 +2040,9 @@ export function RichNoteSurface({
     if (!ed) return;
     registerEditorContextHooks(ed, {
       onBeforeMutate: () => captureUndoSnapshot(true),
-      onAfterPaste: () => {
-        normalizeEditorImageBlocks(ed);
-        syncImageTailParagraphs(ed);
-        syncLiveMarkdownSyntax(ed);
-        handleInput();
-        void hydrateContainerMedia(ed);
-        triggerWritingActivity();
-      },
+      onInsertHtml: (cleanHtml) => insertCleanHtmlIntoEditor(ed, cleanHtml),
+      onInsertText: (plainText) => insertPlainTextIntoEditor(ed, plainText),
+      onAfterPaste: () => finalizePastedDom(ed),
       onPasteImage: (file) => handleImageInsert(file),
       onTryPasteVaultHtml: (rawHtml) => tryPasteSameCourseVaultImages(rawHtml),
       onCutRange: (range) => {
@@ -1621,9 +2052,10 @@ export function RichNoteSurface({
   }, [
     captureUndoSnapshot,
     cutEditorRange,
+    finalizePastedDom,
     handleImageInsert,
-    handleInput,
-    triggerWritingActivity,
+    insertCleanHtmlIntoEditor,
+    insertPlainTextIntoEditor,
     tryPasteSameCourseVaultImages,
   ]);
 
@@ -1748,6 +2180,7 @@ export function RichNoteSurface({
   );
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    tripleClickTargetRef.current = null;
     const ed = editorRef.current;
     if (handleSelectedImageKeyDown(e)) {
       return;
@@ -2018,18 +2451,30 @@ export function RichNoteSurface({
       const ed = editorRef.current;
       const rawHtml = e.clipboardData?.getData("text/html") ?? "";
       const plain = e.clipboardData?.getData("text/plain")?.trim() ?? "";
-      const items = e.clipboardData?.items ? Array.from(e.clipboardData.items) : [];
-      const pastedImageFiles = items
-        .filter((item) => item.type.startsWith("image/"))
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => Boolean(file));
+      const pastedImageFiles = extractImageFilesFromDataTransfer(e.clipboardData);
+      const hasDirectGifFile = pastedImageFiles.some((file) => isGifFile(file));
+      const shouldTryHtmlImages =
+        !hasDirectGifFile &&
+        Boolean(
+          rawHtml &&
+          (extractSameCourseVaultImageUrisFromHtml(rawHtml, courseIdRef.current) ||
+            hasAnimatedGifHtmlCandidate(rawHtml)),
+        );
 
-      if (rawHtml && extractSameCourseVaultImageUrisFromHtml(rawHtml, courseIdRef.current)) {
+      if (shouldTryHtmlImages) {
         e.preventDefault();
         const preAwaitRange = capturePreAwaitRange();
         if (await tryPasteSameCourseVaultImages(rawHtml, preAwaitRange)) {
           return;
         }
+        if (pastedImageFiles.length > 0) {
+          try {
+            await handleImageInsert(pastedImageFiles[0]!);
+          } catch (err: unknown) {
+            toast.error(err instanceof Error ? err.message : "Failed to paste image.");
+          }
+        }
+        return;
       }
 
       if (pastedImageFiles.length > 0) {
@@ -2062,16 +2507,7 @@ export function RichNoteSurface({
         const cleanHtml = sanitizeClipboardHtml(rawHtml);
         if (cleanHtml) {
           e.preventDefault();
-          captureUndoSnapshot(true);
-          if (typeof document.execCommand === "function") {
-            document.execCommand("insertHTML", false, cleanHtml);
-          }
-          stripChromiumInlineArtifacts(ed, true);
-          normalizeEditorImageBlocks(ed);
-          syncImageTailParagraphs(ed);
-          syncLiveMarkdownSyntax(ed);
-          handleInput();
-          void hydrateContainerMedia(ed);
+          insertCleanHtmlIntoEditor(ed, cleanHtml);
           return;
         }
       }
@@ -2083,42 +2519,24 @@ export function RichNoteSurface({
     const plainText = e.clipboardData?.getData("text/plain") ?? "";
     e.preventDefault();
     if (!ed || !plainText) return;
-    captureUndoSnapshot(true);
-    const applied =
-      typeof document.execCommand === "function" &&
-      document.execCommand("insertText", false, plainText);
-    if (!applied) {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0);
-        range.deleteContents();
-        const textNode = document.createTextNode(plainText);
-        range.insertNode(textNode);
-        range.setStart(textNode, plainText.length);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    }
-    syncLiveMarkdownSyntax(ed);
-    handleInput();
+    insertPlainTextIntoEditor(ed, plainText);
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     triggerWritingActivity();
-    const files = e.dataTransfer?.files;
-    if (!files) return;
-    for (const file of Array.from(files)) {
-      if (file.type.startsWith("image/")) {
-        e.stopPropagation();
-        try {
-          await handleImageInsert(file);
-        } catch (err: unknown) {
-          toast.error(err instanceof Error ? err.message : "Failed to drop image.");
-        }
-        return;
-      }
+    const droppedImages = extractImageFilesFromDataTransfer(e.dataTransfer);
+    const firstFile =
+      droppedImages[0] ??
+      (e.dataTransfer?.files
+        ? Array.from(e.dataTransfer.files).find(isSupportedImageFile)
+        : undefined);
+    if (!firstFile) return;
+    e.stopPropagation();
+    try {
+      await handleImageInsert(firstFile);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Failed to drop image.");
     }
   };
 
@@ -2187,6 +2605,9 @@ export function RichNoteSurface({
     const ed = editorRef.current;
     if (!ed) return;
     const handleSelectionChange = () => {
+      if (tripleClickTargetRef.current && !isMouseDraggingRef.current) {
+        clampTripleClickSelection(ed, tripleClickTargetRef.current);
+      }
       syncRangeSelectedImages(ed);
       spellcheckControllerRef.current?.handleSelectionChange();
       if (isSyncingLiveSyntaxRef.current) return;
@@ -2514,7 +2935,8 @@ export function RichNoteSurface({
           const imgBlockOnTarget =
             clickedImgBlock && ed.contains(clickedImgBlock) ? clickedImgBlock : null;
           const startedInEditorShell = target === wrapperRef.current || target === ed;
-          const bandImgBlock = startedInEditorShell ? findImageBlockAtClientY(ed, e.clientY) : null;
+          const bandImgBlock =
+            startedInEditorShell && e.detail <= 1 ? findImageBlockAtClientY(ed, e.clientY) : null;
           const startImgBlock = imgBlockOnTarget ?? bandImgBlock;
           const clickedHr =
             !startImgBlock && target.tagName === "HR" && ed.contains(target)
@@ -2524,6 +2946,12 @@ export function RichNoteSurface({
                 : null;
           const startPrefixGutterBlock =
             !startImgBlock && !clickedHr ? findPrefixBlockInGutter(ed, e.clientX, e.clientY) : null;
+          if (tripleClickResetTimerRef.current !== null) {
+            window.clearTimeout(tripleClickResetTimerRef.current);
+            tripleClickResetTimerRef.current = null;
+          }
+          tripleClickTargetRef.current =
+            e.detail >= 3 && !startImgBlock && !clickedHr ? target : null;
           prefixRevealStateRef.current.selectAll = false;
           prefixRevealStateRef.current.forcedBlocks.clear();
 
@@ -2655,6 +3083,7 @@ export function RichNoteSurface({
               if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
               didDrag = true;
               isMouseDraggingRef.current = true;
+              tripleClickTargetRef.current = null;
               clearSelectedImage();
             }
             updateDraggedSelection(ev);
@@ -2733,7 +3162,17 @@ export function RichNoteSurface({
 
           const finishDrag = () => {
             cleanup();
+            if (!didDrag && tripleClickTargetRef.current) {
+              clampTripleClickSelection(ed, tripleClickTargetRef.current);
+              runGuardedLiveSyntaxSync(ed);
+            }
             syncRangeSelectedImages(ed);
+            if (tripleClickTargetRef.current) {
+              tripleClickResetTimerRef.current = window.setTimeout(() => {
+                tripleClickTargetRef.current = null;
+                tripleClickResetTimerRef.current = null;
+              }, 0);
+            }
             if (didDrag) {
               suppressClickUntilRef.current = performance.now() + 80;
               if (document.activeElement !== ed && !ed.contains(document.activeElement)) {
@@ -2757,7 +3196,7 @@ export function RichNoteSurface({
               return;
             }
 
-            if (startedInEditorShell) {
+            if (startedInEditorShell && e.detail <= 1) {
               const lastChild = ed.lastElementChild as HTMLElement | null;
               const clickedBelowContent =
                 target === wrapperRef.current ||

@@ -91,10 +91,16 @@ import {
   type NoteItem,
 } from "@/lib/course-notes";
 import {
+  extractImageFilesFromDataTransfer,
   extractSameCourseVaultImageUrisFromHtml,
+  hasAnimatedGifHtmlCandidate,
+  isGifFile,
+  isLikelyGifUrl,
+  isSupportedImageFile,
+  resolveClipboardImageUrisFromHtml,
   resolveMediaUrl,
   saveMediaFile,
-  verifyVaultMediaExists,
+  tryImportGifUrlToVault,
 } from "@/lib/media-store";
 import { inspectAppContextTarget } from "@/lib/spellcheck";
 import { cn } from "@/lib/utils";
@@ -250,14 +256,14 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       const s = readAppSettings();
       setLayoutOptions((prev) =>
         prev.boardLayout === s.canvasBoardLayout &&
-          prev.cardLayout === s.canvasCardLayout &&
-          prev.colorByModule === s.canvasColorByModule
+        prev.cardLayout === s.canvasCardLayout &&
+        prev.colorByModule === s.canvasColorByModule
           ? prev
           : {
-            boardLayout: s.canvasBoardLayout,
-            cardLayout: s.canvasCardLayout,
-            colorByModule: s.canvasColorByModule,
-          },
+              boardLayout: s.canvasBoardLayout,
+              cardLayout: s.canvasCardLayout,
+              colorByModule: s.canvasColorByModule,
+            },
       );
     };
     window.addEventListener(SETTINGS_CHANGED_EVENT, syncLayoutSettings);
@@ -511,14 +517,14 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         const rect = containerRef.current?.getBoundingClientRect();
         const reconciled =
           isFreshCanvas &&
-            rect &&
-            rect.width > 0 &&
-            rect.height > 0 &&
-            (reconciledBase.groups.length > 0 || reconciledBase.cards.length > 0)
+          rect &&
+          rect.width > 0 &&
+          rect.height > 0 &&
+          (reconciledBase.groups.length > 0 || reconciledBase.cards.length > 0)
             ? {
-              ...reconciledBase,
-              viewport: computeFitViewport(reconciledBase, rect.width, rect.height),
-            }
+                ...reconciledBase,
+                viewport: computeFitViewport(reconciledBase, rect.width, rect.height),
+              }
             : reconciledBase;
         lastSavedSnapshotRef.current = reconciled;
         camera.setImmediateViewport(reconciled.viewport);
@@ -625,8 +631,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       const liveViewport = camera.getTargetViewport();
       const current =
         liveViewport.x !== stateRef.current.viewport.x ||
-          liveViewport.y !== stateRef.current.viewport.y ||
-          liveViewport.zoom !== stateRef.current.viewport.zoom
+        liveViewport.y !== stateRef.current.viewport.y ||
+        liveViewport.zoom !== stateRef.current.viewport.zoom
           ? { ...stateRef.current, viewport: liveViewport }
           : stateRef.current;
       const saved = lastSavedSnapshotRef.current;
@@ -1309,21 +1315,21 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           .map((c) =>
             c.groupId && groupIdsToRemove.has(c.groupId)
               ? {
-                ...c,
-                groupId: null,
-                membershipState: c.isCanvasOnly
-                  ? ("canvas-only" as const)
-                  : ("detached" as const),
-              }
+                  ...c,
+                  groupId: null,
+                  membershipState: c.isCanvasOnly
+                    ? ("canvas-only" as const)
+                    : ("detached" as const),
+                }
               : c,
           );
         const nextStrokes =
           groupIdsToRemove.size > 0
             ? prev.strokes.map((s) =>
-              s.parentGroupId && groupIdsToRemove.has(s.parentGroupId)
-                ? { ...s, parentGroupId: null }
-                : s,
-            )
+                s.parentGroupId && groupIdsToRemove.has(s.parentGroupId)
+                  ? { ...s, parentGroupId: null }
+                  : s,
+              )
             : prev.strokes;
         const nextDismissed = Array.from(
           new Set([...prev.dismissedNoteIds, ...hiddenVideoNoteIds]),
@@ -1711,32 +1717,32 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         }
       }
 
-      // Priority 2: OS / vault image paste onto open canvas
+      // Priority 2: OS / vault image & GIF paste onto open canvas
       const rawHtml = e.clipboardData?.getData("text/html") ?? "";
-      const items = e.clipboardData?.items ? Array.from(e.clipboardData.items) : [];
-      const pastedFiles = items
-        .filter((item) => item.type.startsWith("image/"))
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => Boolean(file));
+      const plain = e.clipboardData?.getData("text/plain")?.trim() ?? "";
+      const pastedFiles = extractImageFilesFromDataTransfer(e.clipboardData);
+      const hasDirectGifFile = pastedFiles.some((file) => isGifFile(file));
+      const shouldTryHtmlImages =
+        !hasDirectGifFile &&
+        Boolean(
+          rawHtml &&
+          (extractSameCourseVaultImageUrisFromHtml(rawHtml, courseId) ||
+            hasAnimatedGifHtmlCandidate(rawHtml)),
+        );
 
-      const sameCourseUris = rawHtml
-        ? extractSameCourseVaultImageUrisFromHtml(rawHtml, courseId)
-        : null;
-      if ((sameCourseUris && sameCourseUris.length > 0) || pastedFiles.length > 0) {
+      if (shouldTryHtmlImages || pastedFiles.length > 0) {
         e.preventDefault();
         const rect = containerRef.current?.getBoundingClientRect();
         const vp = camera.getTargetViewport();
         const cx = rect ? (rect.width / 2 - vp.x) / vp.zoom : 240;
         const cy = rect ? (rect.height / 2 - vp.y) / vp.zoom : 200;
 
-        if (sameCourseUris && sameCourseUris.length > 0) {
+        if (shouldTryHtmlImages) {
           void (async () => {
-            const checks = await Promise.all(
-              sameCourseUris.map((uri) => verifyVaultMediaExists(uri)),
-            );
-            if (checks.every(Boolean)) {
-              for (let i = 0; i < sameCourseUris.length; i++) {
-                await insertImageMediaUriAt(sameCourseUris[i]!, cx + i * 36, cy + i * 36);
+            const resolvedUris = await resolveClipboardImageUrisFromHtml(rawHtml, courseId);
+            if (resolvedUris && resolvedUris.length > 0) {
+              for (let i = 0; i < resolvedUris.length; i++) {
+                await insertImageMediaUriAt(resolvedUris[i]!, cx + i * 36, cy + i * 36);
               }
               return;
             }
@@ -1757,12 +1763,30 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
       // Priority 3: Fallback to in-memory canvas clipboard when custom MIME is stripped by the host
       if (sharedCanvasClipboard) {
-        const plain = e.clipboardData?.getData("text/plain") ?? "";
+        const rawPlain = e.clipboardData?.getData("text/plain") ?? "";
         const hasAnyFiles = (e.clipboardData?.files?.length ?? 0) > 0;
-        if (!hasAnyFiles && plain === sharedCanvasClipboard.payload.plainText) {
+        if (!hasAnyFiles && rawPlain === sharedCanvasClipboard.payload.plainText) {
           e.preventDefault();
           pastePayloadToCanvas(sharedCanvasClipboard.payload);
+          return;
         }
+      }
+
+      // Priority 4: Direct pasted animated `.gif` URL onto open canvas
+      if (isLikelyGifUrl(plain) && !(e.clipboardData?.files?.length ?? 0)) {
+        e.preventDefault();
+        const rect = containerRef.current?.getBoundingClientRect();
+        const vp = camera.getTargetViewport();
+        const cx = rect ? (rect.width / 2 - vp.x) / vp.zoom : 240;
+        const cy = rect ? (rect.height / 2 - vp.y) / vp.zoom : 200;
+        void (async () => {
+          const mediaUri = await tryImportGifUrlToVault(plain, courseId);
+          if (mediaUri) {
+            await insertImageMediaUriAt(mediaUri, cx, cy);
+          }
+        })().catch((err) => {
+          toast.error(err instanceof Error ? err.message : "Failed to paste GIF.");
+        });
       }
     };
 
@@ -2076,40 +2100,40 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         const updatedGroups =
           g.groupOrigPositions.size > 0
             ? prev.groups.map((gr) => {
-              const orig = g.groupOrigPositions.get(gr.id);
-              return orig ? { ...gr, x: orig.x + rdx, y: orig.y + rdy } : gr;
-            })
+                const orig = g.groupOrigPositions.get(gr.id);
+                return orig ? { ...gr, x: orig.x + rdx, y: orig.y + rdy } : gr;
+              })
             : prev.groups;
         const updatedCards =
           g.cardOrigPositions.size > 0
             ? prev.cards.map((c) => {
-              const orig = g.cardOrigPositions.get(c.id);
-              if (!orig) return c;
-              const updated = { ...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
-              if (
-                g.originKind === "card" &&
-                c.id === g.primaryId &&
-                g.groupOrigPositions.size === 0
-              ) {
-                const target = resolveCardGroupAtDrop(updated, prev.groups);
-                nextDropGroupId = target?.id ?? null;
-              }
-              return updated;
-            })
+                const orig = g.cardOrigPositions.get(c.id);
+                if (!orig) return c;
+                const updated = { ...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
+                if (
+                  g.originKind === "card" &&
+                  c.id === g.primaryId &&
+                  g.groupOrigPositions.size === 0
+                ) {
+                  const target = resolveCardGroupAtDrop(updated, prev.groups);
+                  nextDropGroupId = target?.id ?? null;
+                }
+                return updated;
+              })
             : prev.cards;
         const updatedStrokes =
           g.strokeOrigPoints.size > 0
             ? prev.strokes.map((s) => {
-              const origPts = g.strokeOrigPoints.get(s.id);
-              return origPts
-                ? {
-                  ...s,
-                  points: origPts.map(
-                    ([px, py, pr]) => [px + rdx, py + rdy, pr] as [number, number, number],
-                  ),
-                }
-                : s;
-            })
+                const origPts = g.strokeOrigPoints.get(s.id);
+                return origPts
+                  ? {
+                      ...s,
+                      points: origPts.map(
+                        ([px, py, pr]) => [px + rdx, py + rdy, pr] as [number, number, number],
+                      ),
+                    }
+                  : s;
+              })
             : prev.strokes;
         return { ...prev, groups: updatedGroups, cards: updatedCards, strokes: updatedStrokes };
       });
@@ -2877,10 +2901,10 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           ? "cursor-grabbing"
           : "cursor-grab"
         : tool === "pen" ||
-          tool === "highlighter" ||
-          tool === "eraser" ||
-          tool === "note" ||
-          tool === "text"
+            tool === "highlighter" ||
+            tool === "eraser" ||
+            tool === "note" ||
+            tool === "text"
           ? "cursor-crosshair"
           : "cursor-default";
 
@@ -2938,9 +2962,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       }}
       onDrop={(e) => {
         e.preventDefault();
-        const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
-          f.type.startsWith("image/"),
-        );
+        const files = extractImageFilesFromDataTransfer(e.dataTransfer);
         if (files.length === 0) return;
         const wp = screenToWorld(e.clientX, e.clientY);
         files.forEach((file, idx) => {
@@ -2967,7 +2989,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         multiple
         className="hidden"
         onChange={(e) => {
-          const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith("image/"));
+          const files = Array.from(e.target.files || []).filter(isSupportedImageFile);
           if (files.length > 0) {
             const rect = containerRef.current?.getBoundingClientRect();
             const vp = camera.getTargetViewport();
@@ -3169,8 +3191,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           canTidyGroup={
             contextMenu.kind === "artboard"
               ? canvasState.cards.some(
-                (c) => c.groupId !== null && contextMenu.groupIds.includes(c.groupId),
-              )
+                  (c) => c.groupId !== null && contextMenu.groupIds.includes(c.groupId),
+                )
               : false
           }
           hasGroups={canvasState.groups.length > 0}

@@ -757,6 +757,46 @@ export function loadDubTrackMeta(videoMeta, lang) {
 }
 
 /**
+ * Load dub track metadata sidecar directly from an audio file path if available.
+ */
+export function loadDubTrackMetaByAudioPath(audioFilePath) {
+    if (!audioFilePath || typeof audioFilePath !== 'string') return null
+    const metaPath = audioFilePath.replace(/\.mp3$/i, '.meta.json')
+    if (metaPath === audioFilePath || !fs.existsSync(metaPath)) return null
+    try {
+        return JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Normalize a dubbed track entry with metadata hydrated from its `.meta.json` sidecar.
+ */
+export function mergeDubTrackMeta(track = {}, sidecarMeta = null) {
+    const language = String(track?.language || track?.lang || sidecarMeta?.language || '').trim().toLowerCase()
+    const bgMode = (sidecarMeta?.bgMode || track?.bgMode) === 'demucs' ? 'demucs' : 'none'
+    return {
+        ...track,
+        ...(language ? { language } : {}),
+        status: track?.status || 'ready',
+        engine: sidecarMeta?.engine || track?.engine || 'neural',
+        bgMode,
+        voiceGender: sidecarMeta?.voiceGender || track?.voiceGender || 'male',
+        ttsModel: sidecarMeta?.ttsModel ?? track?.ttsModel ?? null,
+        backgroundModel: sidecarMeta?.backgroundModel ?? track?.backgroundModel ?? null,
+        pipeline: sidecarMeta?.pipeline ?? track?.pipeline ?? null,
+        generationSeconds: typeof sidecarMeta?.generationSeconds === 'number'
+            ? sidecarMeta.generationSeconds
+            : (typeof track?.generationSeconds === 'number' ? track.generationSeconds : null),
+        sourceTranscriptFile: sidecarMeta?.sourceTranscriptFile ?? track?.sourceTranscriptFile ?? null,
+        transcriptionModel: sidecarMeta?.transcriptionModel ?? track?.transcriptionModel ?? null,
+        translationModel: sidecarMeta?.translationModel ?? track?.translationModel ?? null,
+        generatedAt: sidecarMeta?.generatedAt ?? track?.generatedAt ?? null
+    }
+}
+
+/**
  * Delete dub track metadata sidecar if present.
  */
 export function deleteDubTrackMeta(videoMeta, lang) {

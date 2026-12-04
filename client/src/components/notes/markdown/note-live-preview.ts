@@ -19,14 +19,15 @@ import {
   getEditableScope,
   getFirstEditableTarget,
   getLiOwnChildLimit,
+  getLogicalCaretOffsetInNode,
   getTextWithoutArtifacts,
   getTopLevelBoundarySibling,
   hasOwnInlineContent,
   hasVisibleContent,
+  isCaretAtBlockBoundaryEnd,
   isCaretAtBlockBoundaryStart,
-  isCaretAtEndOfScope,
   isCaretAtStartOfScope,
-  isCaretOnVisualEdgeLine,
+  isCaretOnBlockEdgeLine,
   isInsideTag,
   isStandaloneHrBlock,
   normalizeEmptyBreak,
@@ -70,6 +71,7 @@ function cleanZeroWidthInsideElement(el: HTMLElement): void {
     const oldOffset = isCaretInNode && range ? range.startOffset : 0;
     if (cleaned === "") {
       if (isCaretInNode) {
+        const caretIdx = Array.prototype.indexOf.call(el.childNodes, tn);
         const next = tn.nextSibling;
         const prev = tn.previousSibling;
         tn.remove();
@@ -81,6 +83,15 @@ function cleanZeroWidthInsideElement(el: HTMLElement): void {
           !prev.parentElement?.hasAttribute(MD_SYNTAX_ATTR)
         ) {
           placeCaret(prev, prev.nodeValue?.length ?? 0);
+        } else if (
+          next &&
+          next.nodeType === Node.ELEMENT_NODE &&
+          (next as HTMLElement).hasAttribute(MD_SYNTAX_ATTR)
+        ) {
+          const syntaxText = getSyntaxSpanFirstTextNode(next as HTMLElement);
+          placeCaret(syntaxText ?? el, syntaxText ? 0 : Math.min(caretIdx, el.childNodes.length));
+        } else {
+          placeCaret(el, Math.max(0, Math.min(caretIdx, el.childNodes.length)));
         }
       } else {
         tn.remove();
@@ -666,27 +677,6 @@ export function syncLiveMarkdownSyntax(
 
 export function clearAllLiveMarkdownSyntax(editor: HTMLElement): boolean {
   return syncLiveMarkdownSyntax(editor, { clearAll: true });
-}
-
-function getLogicalCaretOffsetInNode(
-  root: Node,
-  targetNode: Node | null,
-  targetOffset: number,
-): number {
-  if (!targetNode) return 0;
-  let total = 0;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let curr = walker.nextNode();
-  while (curr) {
-    const len = (curr.nodeValue || "").replace(/\u200B/g, "").length;
-    if (curr === targetNode) {
-      const sliceLen = (curr.nodeValue || "").slice(0, targetOffset).replace(/\u200B/g, "").length;
-      return total + sliceLen;
-    }
-    total += len;
-    curr = walker.nextNode();
-  }
-  return total;
 }
 
 function replaceBlockTagPreservingCaret(
@@ -1803,7 +1793,7 @@ export function resolveArrowIntoHorizontalRule(
   const scope = getEditableScope(block);
 
   if (key === "ArrowRight") {
-    if (!isCaretAtEndOfScope(scope, range)) return false;
+    if (!isCaretAtBlockBoundaryEnd(block, range)) return false;
     const nextHr = getAdjacentHrSibling(editor, block, "next");
     if (!nextHr) return false;
     expandHorizontalRuleAndFocus(editor, nextHr, "start");
@@ -1822,7 +1812,7 @@ export function resolveArrowIntoHorizontalRule(
   const edge = key === "ArrowDown" ? "last" : "first";
   const targetHr = getAdjacentHrSibling(editor, block, direction);
   if (!targetHr) return false;
-  if (!isCaretOnVisualEdgeLine(scope, range, edge)) return false;
+  if (!isCaretOnBlockEdgeLine(block, range, edge)) return false;
 
   const caretRects = range.getClientRects();
   const caretRect =

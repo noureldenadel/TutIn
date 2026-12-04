@@ -26,7 +26,6 @@ import {
   Copy,
   Download,
   Gauge,
-  Info,
   LayoutGrid,
   ListChecks,
   Maximize,
@@ -64,7 +63,6 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -115,6 +113,7 @@ import {
 } from "@/components/modals/smart-captions-modal";
 import { VideoCaptionOverlay } from "@/components/player/video-caption-overlay";
 import { useTranscriptCopy } from "@/components/player/use-transcript-copy";
+import { NOTE_SCREENSHOT_MAX_WIDTH, canvasToPreferredDataUrl } from "@/lib/media-store";
 import {
   arePlayerShortcutsEnabled,
   COURSE_UI_PREFS_CHANGED_EVENT,
@@ -135,6 +134,7 @@ import { formatTrackDisplayLabel, getLanguageLabel, getLanguageName } from "@/li
 import {
   DUB_UPDATED_EVENT,
   TRANSCRIPT_UPDATED_EVENT,
+  deleteDubTrack,
   deleteSubtitleTrack,
   setSubtitleTrackMaster,
   setSubtitleTrackSource,
@@ -143,6 +143,11 @@ import {
 } from "@/lib/transcript-ai";
 import { TranscriptTranslateModal } from "@/components/modals/transcript-translate-modal";
 import { AiJobTraceCard } from "@/components/shared/ai-job-trace";
+import {
+  TrackMetaInfoTooltip,
+  buildDubMetaRows,
+  buildSubtitleMetaRows,
+} from "@/components/shared/track-meta-tooltip";
 import type { SubtitleSource } from "@/lib/course-lessons";
 import {
   getHistoryThresholdSeconds,
@@ -1585,41 +1590,43 @@ export function CoursePlayer({
     const v = videoRef.current;
     if (v && v.videoWidth > 0 && v.videoHeight > 0) {
       try {
-        const scale = Math.min(1, 960 / v.videoWidth);
+        const scale = Math.min(1, NOTE_SCREENSHOT_MAX_WIDTH / v.videoWidth);
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(v.videoWidth * scale);
         canvas.height = Math.round(v.videoHeight * scale);
         const ctx = canvas.getContext("2d");
         if (ctx) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
           ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-          return canvas.toDataURL("image/jpeg", 0.86);
+          return canvasToPreferredDataUrl(canvas);
         }
       } catch {
         // Cross-origin fallback below
       }
     }
-    // Clean high-DPI fallback frame if cross-origin stream tainting blocks canvas readback
+    // Crisp fallback frame if cross-origin stream tainting or embedded player blocks canvas readback
     const canvas = document.createElement("canvas");
-    canvas.width = 800;
-    canvas.height = 450;
+    canvas.width = 1280;
+    canvas.height = 720;
     const ctx = canvas.getContext("2d");
     if (ctx) {
-      const grad = ctx.createLinearGradient(0, 0, 800, 450);
+      const grad = ctx.createLinearGradient(0, 0, 1280, 720);
       grad.addColorStop(0, "#1c1f2b");
       grad.addColorStop(1, "#0f1117");
       ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, 800, 450);
+      ctx.fillRect(0, 0, 1280, 720);
       ctx.strokeStyle = "rgba(255,255,255,0.08)";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(24, 24, 752, 402);
+      ctx.lineWidth = 3;
+      ctx.strokeRect(36, 36, 1208, 648);
       ctx.fillStyle = "rgba(255,255,255,0.9)";
-      ctx.font = "600 22px system-ui, sans-serif";
-      ctx.fillText(currentLesson?.title || course.title, 48, 215);
+      ctx.font = "600 34px system-ui, sans-serif";
+      ctx.fillText(currentLesson?.title || course.title, 72, 344);
       ctx.fillStyle = "rgba(255,255,255,0.55)";
-      ctx.font = "500 15px ui-monospace, monospace";
-      ctx.fillText(`${course.title} • ${fmt(v?.currentTime ?? time)}`, 48, 250);
+      ctx.font = "500 24px ui-monospace, monospace";
+      ctx.fillText(`${course.title} • ${fmt(v?.currentTime ?? time)}`, 72, 398);
     }
-    return canvas.toDataURL("image/jpeg", 0.88);
+    return canvasToPreferredDataUrl(canvas);
   }, [course.title, currentLesson?.title, time]);
 
   const togglePiP = async (withHud = false) => {
@@ -2675,16 +2682,7 @@ export function CoursePlayer({
     async (lang: string) => {
       if (!currentLesson) return;
       try {
-        const res = await fetch(
-          apiUrl(
-            `/api/dub/video/${encodeURIComponent(currentLesson.lessonId)}?lang=${encodeURIComponent(lang)}`,
-          ),
-          { method: "DELETE" },
-        );
-        if (!res.ok) {
-          const errData = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(errData.error || "Failed to remove dub track");
-        }
+        await deleteDubTrack(currentLesson.lessonId, lang, String(course.id));
         if (selectedDubLang === lang) {
           lastDubLangRef.current = "original";
           setSelectedDubLang("original");
@@ -5508,148 +5506,6 @@ function NoteEditorFooter({
         </Button>
       </div>
     </div>
-  );
-}
-
-function formatGenerationDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0s";
-  if (seconds < 60) {
-    return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`;
-  }
-  const mins = Math.floor(seconds / 60);
-  const rem = Math.round(seconds % 60);
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
-}
-
-interface TrackMetaRow {
-  label: string;
-  value: string;
-  mono?: boolean;
-}
-
-function buildSubtitleMetaRows(track: TranscriptTrack): TrackMetaRow[] {
-  const meta = track.meta;
-  const rows: TrackMetaRow[] = [];
-  if (typeof meta?.generationSeconds === "number") {
-    rows.push({
-      label: "Time",
-      value: formatGenerationDuration(meta.generationSeconds),
-      mono: true,
-    });
-  }
-  rows.push({
-    label: "Pipeline",
-    value: meta?.pipeline || (track.origin === "generated" ? "AI generated" : "Uploaded"),
-  });
-  if (meta?.transcriptionModel) {
-    rows.push({ label: "Transcript", value: meta.transcriptionModel });
-  }
-  if (meta?.translationModel) {
-    rows.push({ label: "Translation", value: meta.translationModel });
-  }
-  if (meta?.sourceTrackFile && meta.sourceTrackFile !== track.fileName) {
-    rows.push({ label: "Based on", value: meta.sourceTrackFile, mono: true });
-  }
-  if (track.fileName) {
-    rows.push({ label: "File", value: track.fileName, mono: true });
-  }
-  return rows;
-}
-
-function buildDubMetaRows(lang: string, meta?: DubTrackMeta | null): TrackMetaRow[] {
-  const rows: TrackMetaRow[] = [];
-  if (typeof meta?.generationSeconds === "number") {
-    rows.push({
-      label: "Time",
-      value: formatGenerationDuration(meta.generationSeconds),
-      mono: true,
-    });
-  }
-  rows.push({
-    label: "Pipeline",
-    value: meta?.pipeline || "Dub",
-  });
-  if (meta?.transcriptionModel) {
-    rows.push({ label: "Transcript", value: meta.transcriptionModel });
-  }
-  if (meta?.translationModel) {
-    rows.push({ label: "Translation", value: meta.translationModel });
-  }
-  rows.push({
-    label: "TTS",
-    value:
-      meta?.ttsModel ||
-      (meta?.engine === "clone"
-        ? "Coqui XTTS-v2"
-        : `Edge-TTS (${meta?.voiceGender === "female" ? "Female" : "Male"})`),
-  });
-  rows.push({
-    label: "Background",
-    value:
-      meta?.bgMode === "demucs"
-        ? meta.backgroundModel
-          ? `Music & SFX · ${meta.backgroundModel}`
-          : "Music & SFX"
-        : "Off",
-  });
-  if (meta?.sourceTranscriptFile) {
-    rows.push({ label: "Based on", value: meta.sourceTranscriptFile, mono: true });
-  } else {
-    rows.push({ label: "Language", value: getLanguageName(lang) });
-  }
-  return rows;
-}
-
-function TrackMetaInfoTooltip({
-  rows,
-  side = "left",
-  compact = false,
-}: {
-  rows: TrackMetaRow[];
-  side?: "left" | "top" | "bottom" | "right";
-  compact?: boolean;
-}) {
-  if (rows.length === 0) return null;
-  return (
-    <Tooltip delayDuration={150}>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label="Track details"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            compact ? "p-1" : "size-8 rounded-lg bg-secondary/75 hover:bg-secondary",
-          )}
-        >
-          <Info className="size-3.5" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent
-        side={side}
-        sideOffset={8}
-        className="w-64 max-w-[85vw] rounded-lg border border-border/50 bg-popover p-3 text-popover-foreground shadow-workspace"
-      >
-        <dl className="space-y-1.5 text-[11px] leading-snug">
-          {rows.map((row) => (
-            <div key={row.label} className="flex items-start justify-between gap-3">
-              <dt className="shrink-0 text-muted-foreground">{row.label}</dt>
-              <dd
-                className={cn(
-                  "min-w-0 text-right font-medium text-foreground break-words",
-                  row.mono && "font-mono text-[10.5px] tabular-nums break-all",
-                )}
-              >
-                {row.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </TooltipContent>
-    </Tooltip>
   );
 }
 

@@ -7,6 +7,8 @@ import {
   getClosestBlock,
   getCollapsedSelectionRange,
   getLastDescendantTextNode,
+  getLogicalCaretOffsetInNode,
+  getLogicalTextLength,
   getTextWithoutArtifacts,
   hasOwnInlineContent,
   hasVisibleContent,
@@ -14,6 +16,7 @@ import {
   isInsideTag,
   placeCaret,
   placeCaretAtEnd,
+  placeCaretAtLogicalOffset,
   placeCaretAtStart,
   restoreCaretBookmark,
   sanitizeHttpUrl,
@@ -269,29 +272,9 @@ function getInlineAtCaretForOvertype(
 }
 
 function stepOutAfterInline(editor: HTMLElement, inlineEl: HTMLElement): void {
-  const parent = inlineEl.parentNode;
-  if (!parent) return;
-  const next = inlineEl.nextSibling;
-
-  if (next && next.nodeType === Node.TEXT_NODE) {
-    const tn = next as Text;
-    const val = tn.nodeValue || "";
-    if (val.startsWith("\u200B")) {
-      placeCaret(tn, 1);
-      syncLiveMarkdownSyntax(editor);
-      return;
-    }
-    if (val.length > 0) {
-      placeCaret(tn, 0);
-      syncLiveMarkdownSyntax(editor);
-      return;
-    }
+  if (moveCaretAfterInline(inlineEl)) {
+    syncLiveMarkdownSyntax(editor);
   }
-
-  const anchor = document.createTextNode("\u200B");
-  parent.insertBefore(anchor, next);
-  placeCaret(anchor, 1);
-  syncLiveMarkdownSyntax(editor);
 }
 
 function insertActiveInlinePair(
@@ -880,14 +863,14 @@ export function handleMarkdownDelimiterBackspace(editor: HTMLElement): boolean {
     }
   }
 
-  // 5. Remove invisible standalone `\u200B` anchors (e.g. from `moveCaretBeforeInline`) so
-  //    Backspace acts directly on the real preceding `<br>` or block boundary in one keypress.
+  // 5. Remove invisible standalone `\u200B` anchors (e.g. from `moveCaretBeforeInline`) at any offset
+  //    (0 or 1) so Backspace acts directly on the preceding `<br>` or block boundary in one keypress.
   if (range.startContainer.nodeType === Node.TEXT_NODE) {
     const tn = range.startContainer as Text;
     const val = tn.nodeValue || "";
     const prevNode = tn.previousSibling;
     const isAfterSyntax = prevNode instanceof HTMLElement && prevNode.hasAttribute(MD_SYNTAX_ATTR);
-    if (val.length > 0 && stripZeroWidth(val) === "" && range.startOffset > 0 && !isAfterSyntax) {
+    if (val.length > 0 && stripZeroWidth(val) === "" && !isAfterSyntax) {
       const parent = tn.parentNode;
       if (parent) {
         const idx = Array.prototype.indexOf.call(parent.childNodes, tn);
@@ -1072,11 +1055,32 @@ function findOuterInlineAtEdge(
   return outer;
 }
 
+function getAdjacentContentSibling(node: Node, direction: "prev" | "next"): Node | null {
+  let curr = direction === "next" ? node.nextSibling : node.previousSibling;
+  while (curr && curr.nodeType === Node.TEXT_NODE && (curr.nodeValue || "").length === 0) {
+    curr = direction === "next" ? curr.nextSibling : curr.previousSibling;
+  }
+  return curr;
+}
+
+function stepByVisibleChar(text: string, start: number, direction: "left" | "right"): number {
+  let idx = start;
+  if (direction === "right") {
+    while (idx < text.length && text[idx] === "\u200B") idx += 1;
+    if (idx < text.length) idx += 1;
+    while (idx < text.length && text[idx] === "\u200B") idx += 1;
+    return idx;
+  }
+  while (idx > 0 && text[idx - 1] === "\u200B") idx -= 1;
+  if (idx > 0) idx -= 1;
+  while (idx > 0 && text[idx - 1] === "\u200B") idx -= 1;
+  return idx;
+}
+
 function moveCaretAfterInline(inlineEl: HTMLElement): boolean {
   const parent = inlineEl.parentNode;
   if (!parent) return false;
-  const next = inlineEl.nextSibling;
-
+  const next = getAdjacentContentSibling(inlineEl, "next");
   if (next && next.nodeType === Node.TEXT_NODE) {
     const tn = next as Text;
     const val = tn.nodeValue || "";
@@ -1084,10 +1088,21 @@ function moveCaretAfterInline(inlineEl: HTMLElement): boolean {
       placeCaret(tn, 1);
       return true;
     }
+    if (val.length > 0) {
+      placeCaret(tn, 0);
+      return true;
+    }
   }
-
+  if (
+    next &&
+    next.nodeType === Node.ELEMENT_NODE &&
+    (next as HTMLElement).getAttribute(MD_SYNTAX_ATTR) === "close" &&
+    placeCaretAtLogicalOffset(next, 0)
+  ) {
+    return true;
+  }
   const anchor = document.createTextNode("\u200B");
-  parent.insertBefore(anchor, next);
+  parent.insertBefore(anchor, inlineEl.nextSibling);
   placeCaret(anchor, 1);
   return true;
 }
@@ -1095,7 +1110,7 @@ function moveCaretAfterInline(inlineEl: HTMLElement): boolean {
 function moveCaretBeforeInline(inlineEl: HTMLElement): boolean {
   const parent = inlineEl.parentNode;
   if (!parent) return false;
-  const prev = inlineEl.previousSibling;
+  const prev = getAdjacentContentSibling(inlineEl, "prev");
 
   if (prev && prev.nodeType === Node.TEXT_NODE) {
     const tn = prev as Text;
@@ -1104,6 +1119,18 @@ function moveCaretBeforeInline(inlineEl: HTMLElement): boolean {
       placeCaret(tn, val.length - 1);
       return true;
     }
+    if (val.length > 0) {
+      placeCaret(tn, val.length);
+      return true;
+    }
+  }
+  if (
+    prev &&
+    prev.nodeType === Node.ELEMENT_NODE &&
+    (prev as HTMLElement).getAttribute(MD_SYNTAX_ATTR) === "open" &&
+    placeCaretAtLogicalOffset(prev, getLogicalTextLength(prev))
+  ) {
+    return true;
   }
 
   const anchor = document.createTextNode("\u200B");
@@ -1112,25 +1139,211 @@ function moveCaretBeforeInline(inlineEl: HTMLElement): boolean {
   return true;
 }
 
-function enterInlineAtRightEdge(editor: HTMLElement, inlineEl: HTMLElement): void {
-  activateInlineElement(inlineEl, null);
-  const closeSpan = getDirectSyntaxChild(inlineEl, "close");
-  if (closeSpan) {
-    const lastText = getLastDescendantTextNode(closeSpan);
-    if (lastText) {
-      placeCaret(lastText, lastText.nodeValue?.length ?? 0);
-      syncLiveMarkdownSyntax(editor);
-      return;
-    }
+function placeCaretAtContentStartAfterOpen(
+  inlineEl: HTMLElement,
+  openSpan: HTMLElement | null,
+): void {
+  const firstContent = openSpan ? getAdjacentContentSibling(openSpan, "next") : inlineEl.firstChild;
+  if (
+    firstContent &&
+    firstContent.nodeType === Node.ELEMENT_NODE &&
+    INLINE_MARK_TAGS.has((firstContent as HTMLElement).tagName.toLowerCase()) &&
+    openSpan &&
+    placeCaretAtLogicalOffset(openSpan, getLogicalTextLength(openSpan))
+  ) {
+    return;
+  }
+  placeCaretAtStart(inlineEl);
+}
+
+function placeCaretAtContentEndBeforeClose(
+  inlineEl: HTMLElement,
+  closeSpan: HTMLElement | null,
+): void {
+  const prevContent = closeSpan ? getAdjacentContentSibling(closeSpan, "prev") : inlineEl.lastChild;
+  const openSpan = getDirectSyntaxChild(inlineEl, "open");
+  if (
+    closeSpan &&
+    (!prevContent ||
+      prevContent === openSpan ||
+      (prevContent.nodeType === Node.ELEMENT_NODE &&
+        INLINE_MARK_TAGS.has((prevContent as HTMLElement).tagName.toLowerCase()))) &&
+    placeCaretAtLogicalOffset(closeSpan, 0)
+  ) {
+    return;
   }
   placeCaretAtEnd(inlineEl);
+}
+
+function stepThroughEdgeAndExit(
+  editor: HTMLElement,
+  inlineEl: HTMLElement,
+  side: "left" | "right",
+  span: HTMLElement | null,
+): void {
+  const spanLen = span ? getLogicalTextLength(span) : 0;
+  if (span && spanLen > 1) {
+    placeCaretAtLogicalOffset(span, side === "right" ? 1 : spanLen - 1);
+    return;
+  }
+  if (side === "right") {
+    moveCaretAfterInline(inlineEl);
+  } else {
+    moveCaretBeforeInline(inlineEl);
+  }
   syncLiveMarkdownSyntax(editor);
+}
+
+function enterInlineAtEdge(
+  editor: HTMLElement,
+  inlineEl: HTMLElement,
+  side: "left" | "right",
+): void {
+  activateInlineElement(inlineEl, null);
+  if (side === "left") {
+    const openSpan = getDirectSyntaxChild(inlineEl, "open");
+    const openLen = openSpan ? getLogicalTextLength(openSpan) : 0;
+    if (openSpan && openLen > 1) {
+      placeCaretAtLogicalOffset(openSpan, 1);
+    } else {
+      placeCaretAtContentStartAfterOpen(inlineEl, openSpan);
+    }
+  } else {
+    const closeSpan = getDirectSyntaxChild(inlineEl, "close");
+    const closeLen = closeSpan ? getLogicalTextLength(closeSpan) : 0;
+    if (closeSpan && closeLen > 1) {
+      placeCaretAtLogicalOffset(closeSpan, closeLen - 1);
+    } else {
+      placeCaretAtContentEndBeforeClose(inlineEl, closeSpan);
+    }
+  }
+  syncLiveMarkdownSyntax(editor);
+}
+
+function stepAcrossSyntaxEdgeToContent(
+  editor: HTMLElement,
+  inlineEl: HTMLElement,
+  span: HTMLElement,
+  fallbackSpan: HTMLElement | null,
+  direction: "left" | "right",
+): boolean {
+  const sibling = getAdjacentContentSibling(span, direction === "right" ? "next" : "prev");
+  if (
+    sibling &&
+    sibling.nodeType === Node.ELEMENT_NODE &&
+    INLINE_MARK_TAGS.has((sibling as HTMLElement).tagName.toLowerCase())
+  ) {
+    enterInlineAtEdge(editor, sibling as HTMLElement, direction === "right" ? "left" : "right");
+    return true;
+  }
+  if (sibling && sibling.nodeType === Node.TEXT_NODE) {
+    const tv = sibling.nodeValue || "";
+    if (stripZeroWidth(tv).length > 0) {
+      const targetOffset =
+        direction === "right"
+          ? stepByVisibleChar(tv, 0, "right")
+          : stepByVisibleChar(tv, tv.length, "left");
+      placeCaret(sibling, targetOffset);
+      return true;
+    }
+  }
+  stepThroughEdgeAndExit(editor, inlineEl, direction, fallbackSpan);
+  return true;
+}
+
+function resolveArrowInsideInline(
+  editor: HTMLElement,
+  range: Range,
+  key: "ArrowLeft" | "ArrowRight",
+): boolean {
+  let curr: Node | null = range.startContainer;
+  while (curr && curr !== editor) {
+    if (curr.nodeType !== Node.ELEMENT_NODE) {
+      curr = curr.parentNode;
+      continue;
+    }
+    const el = curr as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (BLOCK_TAG_SET.has(tag)) break;
+    if (!INLINE_MARK_TAGS.has(tag)) {
+      curr = curr.parentNode;
+      continue;
+    }
+
+    const openSpan = getDirectSyntaxChild(el, "open");
+    const closeSpan = getDirectSyntaxChild(el, "close");
+
+    if (key === "ArrowRight") {
+      if (closeSpan?.contains(range.startContainer)) {
+        const closeLen = getLogicalTextLength(closeSpan);
+        const pos = getLogicalCaretOffsetInNode(closeSpan, range.startContainer, range.startOffset);
+        if (pos + 1 < closeLen) {
+          placeCaretAtLogicalOffset(closeSpan, pos + 1);
+          return true;
+        }
+        moveCaretAfterInline(el);
+        syncLiveMarkdownSyntax(editor);
+        return true;
+      }
+
+      if (openSpan?.contains(range.startContainer)) {
+        const openLen = getLogicalTextLength(openSpan);
+        const pos = getLogicalCaretOffsetInNode(openSpan, range.startContainer, range.startOffset);
+        if (pos + 1 < openLen) {
+          placeCaretAtLogicalOffset(openSpan, pos + 1);
+          return true;
+        }
+        if (pos < openLen) {
+          placeCaretAtContentStartAfterOpen(el, openSpan);
+          return true;
+        }
+        return stepAcrossSyntaxEdgeToContent(editor, el, openSpan, closeSpan, "right");
+      }
+
+      if (isInlineContentEdge(el, range, "end", { allowBeforeClose: true })) {
+        stepThroughEdgeAndExit(editor, el, "right", closeSpan);
+        return true;
+      }
+      return false;
+    }
+
+    if (openSpan?.contains(range.startContainer)) {
+      const pos = getLogicalCaretOffsetInNode(openSpan, range.startContainer, range.startOffset);
+      if (pos > 1) {
+        placeCaretAtLogicalOffset(openSpan, pos - 1);
+        return true;
+      }
+      moveCaretBeforeInline(el);
+      syncLiveMarkdownSyntax(editor);
+      return true;
+    }
+
+    if (closeSpan?.contains(range.startContainer)) {
+      const pos = getLogicalCaretOffsetInNode(closeSpan, range.startContainer, range.startOffset);
+      if (pos > 1) {
+        placeCaretAtLogicalOffset(closeSpan, pos - 1);
+        return true;
+      }
+      if (pos === 1) {
+        placeCaretAtContentEndBeforeClose(el, closeSpan);
+        return true;
+      }
+      return stepAcrossSyntaxEdgeToContent(editor, el, closeSpan, openSpan, "left");
+    }
+
+    if (isInlineContentEdge(el, range, "start", { allowBeforeClose: true })) {
+      stepThroughEdgeAndExit(editor, el, "left", openSpan);
+      return true;
+    }
+    return false;
+  }
+  return false;
 }
 
 /**
  * Obsidian-style inline formatting navigation:
- * - ArrowRight at the end of content inside an active inline mark steps cleanly outside and hides markers.
- * - ArrowLeft immediately after an inline mark enters its closing syntax so delimiters can be edited or deleted.
+ * - ArrowRight / ArrowLeft steps character-by-character through revealed syntax delimiters (`==`, `**`, `*`, `~~`, `` ` ``, `[text](url)`), hiding markers immediately once exited.
+ * - Entering from adjacent text or `\u200B` anchors steps cleanly into the delimiter without skipping characters or creating phantom stops.
  */
 export function resolveInlineBoundaryOnArrow(
   editor: HTMLElement,
@@ -1140,76 +1353,97 @@ export function resolveInlineBoundaryOnArrow(
   if (!range) return false;
   if (isInsideTag(range.startContainer, editor, ["pre"])) return false;
 
-  const node = range.startContainer;
-  const offset = range.startOffset;
-
-  if (key === "ArrowRight") {
-    const outerRight = findOuterInlineAtEdge(editor, range, "end");
-    if (outerRight) {
-      moveCaretAfterInline(outerRight);
-      syncLiveMarkdownSyntax(editor);
-      return true;
-    }
-
-    if (node.nodeType === Node.TEXT_NODE) {
-      const tn = node as Text;
-      const val = tn.nodeValue || "";
-      if (offset < val.length && val[offset] === "\u200B") {
-        if (offset === val.length - 1) {
-          const next = tn.nextSibling;
-          if (
-            next &&
-            next.nodeType === Node.ELEMENT_NODE &&
-            INLINE_MARK_TAGS.has((next as HTMLElement).tagName.toLowerCase())
-          ) {
-            placeCaretAtStart(next as HTMLElement);
-            syncLiveMarkdownSyntax(editor);
-            return true;
-          }
-        }
-        placeCaret(tn, offset + 1);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  const outerLeft = findOuterInlineAtEdge(editor, range, "start");
-  if (outerLeft) {
-    moveCaretBeforeInline(outerLeft);
-    syncLiveMarkdownSyntax(editor);
+  if (resolveArrowInsideInline(editor, range, key)) {
     return true;
   }
+
+  const node = range.startContainer;
+  const offset = range.startOffset;
+  const isRight = key === "ArrowRight";
 
   if (node.nodeType === Node.TEXT_NODE) {
     const tn = node as Text;
     const val = tn.nodeValue || "";
-    if (offset > 0 && val[offset - 1] === "\u200B") {
-      if (offset === 1) {
-        const prev = tn.previousSibling;
+    let scan = offset;
+    if (isRight) {
+      while (scan < val.length && val[scan] === "\u200B") scan += 1;
+      if (scan === val.length) {
+        const next = getAdjacentContentSibling(tn, "next");
         if (
-          prev &&
-          prev.nodeType === Node.ELEMENT_NODE &&
-          INLINE_MARK_TAGS.has((prev as HTMLElement).tagName.toLowerCase())
+          next &&
+          next.nodeType === Node.ELEMENT_NODE &&
+          INLINE_MARK_TAGS.has((next as HTMLElement).tagName.toLowerCase())
         ) {
-          enterInlineAtRightEdge(editor, prev as HTMLElement);
+          enterInlineAtEdge(editor, next as HTMLElement, "left");
           return true;
         }
+        if (scan > offset && next && next.nodeType === Node.TEXT_NODE) {
+          const nextVal = next.nodeValue || "";
+          if (stripZeroWidth(nextVal).length > 0) {
+            placeCaret(next, stepByVisibleChar(nextVal, 0, "right"));
+            return true;
+          }
+        }
+        return false;
       }
-      if (offset > 1) {
-        placeCaret(tn, offset - 1);
+      if (scan > offset) {
+        placeCaret(tn, stepByVisibleChar(val, scan, "right"));
         return true;
       }
-    } else if (offset === 0) {
-      const prev = tn.previousSibling;
+      return false;
+    }
+
+    while (scan > 0 && val[scan - 1] === "\u200B") scan -= 1;
+    if (scan === 0) {
+      const prev = getAdjacentContentSibling(tn, "prev");
       if (
         prev &&
         prev.nodeType === Node.ELEMENT_NODE &&
         INLINE_MARK_TAGS.has((prev as HTMLElement).tagName.toLowerCase())
       ) {
-        enterInlineAtRightEdge(editor, prev as HTMLElement);
+        enterInlineAtEdge(editor, prev as HTMLElement, "right");
         return true;
       }
+      if (scan < offset && prev && prev.nodeType === Node.TEXT_NODE) {
+        const prevVal = prev.nodeValue || "";
+        if (stripZeroWidth(prevVal).length > 0) {
+          placeCaret(prev, stepByVisibleChar(prevVal, prevVal.length, "left"));
+          return true;
+        }
+      }
+      return false;
+    }
+    if (scan < offset) {
+      placeCaret(tn, stepByVisibleChar(val, scan, "left"));
+      return true;
+    }
+    return false;
+  }
+
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const step = isRight ? 1 : -1;
+    for (
+      let idx = isRight ? offset : offset - 1;
+      idx >= 0 && idx < node.childNodes.length;
+      idx += step
+    ) {
+      const child = node.childNodes[idx];
+      if (
+        child &&
+        child.nodeType === Node.TEXT_NODE &&
+        stripZeroWidth(child.nodeValue || "") === ""
+      ) {
+        continue;
+      }
+      if (
+        child &&
+        child.nodeType === Node.ELEMENT_NODE &&
+        INLINE_MARK_TAGS.has((child as HTMLElement).tagName.toLowerCase())
+      ) {
+        enterInlineAtEdge(editor, child as HTMLElement, isRight ? "left" : "right");
+        return true;
+      }
+      break;
     }
   }
 
@@ -1220,6 +1454,51 @@ export function exitInlineMarkOnClick(editor: HTMLElement, clientX: number): boo
   const range = getCollapsedSelectionRange(editor);
   if (!range) return false;
   if (isInsideTag(range.startContainer, editor, ["pre"])) return false;
+
+  const outerLeft = findOuterInlineAtEdge(editor, range, "start", { allowBeforeClose: true });
+  if (outerLeft) {
+    const block = getClosestBlock(outerLeft, editor);
+    let atLineStart = !block;
+    if (block) {
+      let lastBrBefore: HTMLBRElement | null = null;
+      const beforeInline = document.createRange();
+      beforeInline.setStartBefore(outerLeft);
+      beforeInline.collapse(true);
+      for (const br of Array.from(block.querySelectorAll("br"))) {
+        const afterBr = document.createRange();
+        afterBr.setStartAfter(br);
+        afterBr.collapse(true);
+        try {
+          if (afterBr.compareBoundaryPoints(Range.START_TO_START, beforeInline) <= 0) {
+            lastBrBefore = br;
+          }
+        } catch {
+          // ignore cross-tree boundary comparison
+        }
+      }
+      const lineHeadRange = document.createRange();
+      if (lastBrBefore) {
+        lineHeadRange.setStartAfter(lastBrBefore);
+      } else {
+        lineHeadRange.setStart(block, 0);
+      }
+      lineHeadRange.setEndBefore(outerLeft);
+      atLineStart =
+        stripZeroWidth(lineHeadRange.toString()).length === 0 &&
+        !lineHeadRange.cloneContents().querySelector("img");
+    }
+    if (atLineStart) {
+      const rect = outerLeft.getBoundingClientRect();
+      const isRtl =
+        typeof window !== "undefined" && window.getComputedStyle(outerLeft).direction === "rtl";
+      const outsideStart = rect.width > 0 && (isRtl ? clientX >= rect.right : clientX <= rect.left);
+      if (outsideStart) {
+        const moved = moveCaretBeforeInline(outerLeft);
+        if (moved) syncLiveMarkdownSyntax(editor);
+        return moved;
+      }
+    }
+  }
 
   const outerRight = findOuterInlineAtEdge(editor, range, "end", { allowBeforeClose: true });
   if (!outerRight) return false;
@@ -1235,7 +1514,10 @@ export function exitInlineMarkOnClick(editor: HTMLElement, clientX: number): boo
   }
 
   const rect = outerRight.getBoundingClientRect();
-  if (rect.width > 0 && clientX > rect.right + 1) {
+  const isRtl =
+    typeof window !== "undefined" && window.getComputedStyle(outerRight).direction === "rtl";
+  const outsideEnd = rect.width > 0 && (isRtl ? clientX < rect.left - 1 : clientX > rect.right + 1);
+  if (outsideEnd) {
     const moved = moveCaretAfterInline(outerRight);
     if (moved) syncLiveMarkdownSyntax(editor);
     return moved;

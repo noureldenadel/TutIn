@@ -11,15 +11,25 @@ export {
   NOTE_IMAGE_MAX_HEIGHT,
   NOTE_IMAGE_MAX_WIDTH,
   NOTE_IMAGE_TAIL_ATTR,
+  clampTripleClickSelection,
   detectTextBlockDirection,
   extractRangeClipboardPayload,
   getCaretBookmark,
   getClosestBlock,
+  getEditableScope,
   getTopLevelBlock,
+  hasOwnInlineContent,
   hasVisibleContent,
+  isCaretAtBlockBoundaryEnd,
+  isCaretAtBlockBoundaryStart,
+  isCaretAtEndOfScope,
+  isCaretAtStartOfScope,
   isInsideMarkdownSyntax,
   isInsideTag,
+  normalizeEmptyBreak,
   normalizeEmptyEditorOnMount,
+  normalizeListStructure,
+  normalizePasteSelectionRange,
   placeCaret,
   placeCaretAtEnd,
   placeCaretAtStart,
@@ -30,9 +40,17 @@ export {
   sanitizeStoredNoteHtml,
   stripChromiumInlineArtifacts,
   stripLiveSyntaxArtifacts,
+  stripTransientEditorArtifacts,
+  stripZeroWidth,
+  unwrapParagraphsInListItems,
 } from "./markdown/note-dom";
 
-export { createTaskListItem, toggleTaskCheckboxElement } from "./markdown/note-specs";
+export {
+  createTaskListItem,
+  mergeListWithAdjacentSiblings,
+  splitListAroundItem,
+  toggleTaskCheckboxElement,
+} from "./markdown/note-specs";
 
 export {
   applyMarkdownOnBackspace,

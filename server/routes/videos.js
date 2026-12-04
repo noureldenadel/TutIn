@@ -7,7 +7,12 @@ import { recalculateCourseProgress } from './courses.js'
 import { syncCourseNotesToVault } from './notes.js'
 import { deleteLinkedCanvasNodesForNotes, syncCourseCanvasToVault } from './canvas.js'
 import { getFfmpegPath } from '../utils/ffmpeg.js'
-import { normalizeSubtitleSources } from '../utils/courseAssets.js'
+import {
+    loadDubTrackMetaByAudioPath,
+    loadSubtitleTrackMeta,
+    mergeDubTrackMeta,
+    normalizeSubtitleSources
+} from '../utils/courseAssets.js'
 
 const router = express.Router()
 
@@ -15,8 +20,17 @@ const router = express.Router()
  * Map a raw SQLite video row (snake_case) to a camelCase API response object.
  */
 function mapVideoRow(video) {
-    const rawSubs = JSON.parse(video.subtitle_sources || '[]').filter(s => !s.filePath || fs.existsSync(s.filePath))
+    const rawSubs = JSON.parse(video.subtitle_sources || '[]')
+        .filter(s => s && (!s.filePath || fs.existsSync(s.filePath)))
+        .map(s => {
+            if (!s.filePath) return s
+            const sidecarMeta = loadSubtitleTrackMeta(s.filePath)
+            return sidecarMeta ? { ...s, meta: sidecarMeta } : s
+        })
     const normalizedSubs = normalizeSubtitleSources(rawSubs, 'en')
+    const rawDubs = JSON.parse(video.dubbed_tracks || '[]')
+        .filter(t => t && t.status !== 'failed' && t.filePath && fs.existsSync(t.filePath))
+        .map(t => mergeDubTrackMeta(t, loadDubTrackMetaByAudioPath(t.filePath)))
     return {
         id: video.id,
         courseId: video.course_id,
@@ -46,7 +60,7 @@ function mapVideoRow(video) {
         hasSummary: video.has_summary === 1,
         primaryTranscript: video.primary_transcript,
         subtitleSources: normalizedSubs,
-        dubbedTracks: JSON.parse(video.dubbed_tracks || '[]').filter(t => t.filePath && fs.existsSync(t.filePath))
+        dubbedTracks: rawDubs
     }
 }
 

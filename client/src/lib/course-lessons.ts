@@ -1,8 +1,27 @@
 import { apiJson, apiRequest } from "@/lib/api";
+import type { DubBackgroundMode, DubVoiceEngine, DubVoiceGender } from "@/lib/app-settings";
 import { COURSES_CHANGED_EVENT, fetchCourses, touchCourseLastAccessed } from "@/lib/courses";
 import { formatTimestamp, parseTimestampToSeconds } from "@/lib/format";
 
 export { formatTimestamp, parseTimestampToSeconds as parseDurationToSeconds };
+
+export interface DubTrackMeta {
+  language: string;
+  lang?: string | undefined;
+  filePath?: string | undefined;
+  status?: string | undefined;
+  engine?: DubVoiceEngine | undefined;
+  bgMode?: DubBackgroundMode | undefined;
+  voiceGender?: DubVoiceGender | undefined;
+  ttsModel?: string | null | undefined;
+  backgroundModel?: string | null | undefined;
+  pipeline?: string | null | undefined;
+  generationSeconds?: number | null | undefined;
+  sourceTranscriptFile?: string | null | undefined;
+  transcriptionModel?: string | null | undefined;
+  translationModel?: string | null | undefined;
+  generatedAt?: string | null | undefined;
+}
 
 export interface SubtitleTrackMeta {
   pipeline?: string | undefined;
@@ -82,7 +101,7 @@ export interface DbVideo {
   hasSummary: boolean;
   primaryTranscript?: string | null | undefined;
   subtitleSources: SubtitleSource[];
-  dubbedTracks: Array<Record<string, unknown>>;
+  dubbedTracks: DubTrackMeta[];
 }
 
 export interface CourseLessonSpec {
@@ -127,7 +146,7 @@ export interface CourseLessonItem {
   hasSummary: boolean;
   primaryTranscript?: string | null | undefined;
   subtitleSources: SubtitleSource[];
-  dubbedTracks: Array<Record<string, unknown>>;
+  dubbedTracks: DubTrackMeta[];
 }
 
 export interface CourseCurriculumData {

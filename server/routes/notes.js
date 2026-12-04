@@ -186,7 +186,7 @@ router.post('/media', (req, res) => {
         return res.status(400).json({ error: 'Missing dataUrl' })
     }
 
-    const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/)
+    const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+)(?:;[^;,=]+=[^;,]+)*;base64,(.+)$/i)
     if (!match) {
         return res.status(400).json({ error: 'Invalid base64 image dataUrl' })
     }

@@ -62,6 +62,8 @@ export interface ContextMenuTargetAnalysis {
 
 export interface EditorContextHooks {
   onBeforeMutate?: () => void;
+  onInsertHtml?: (html: string) => void;
+  onInsertText?: (text: string) => void;
   onAfterPaste?: () => void;
   onPasteImage?: (file: File) => Promise<void>;
   onTryPasteVaultHtml?: (rawHtml: string) => Promise<boolean>;
@@ -614,13 +616,17 @@ function applyContentEditableReplacement(
 
 function applyContentEditableHtml(editableRoot: HTMLElement, range: Range, html: string): void {
   const hooks = editorHooksMap.get(editableRoot);
-  hooks?.onBeforeMutate?.();
   editableRoot.focus({ preventScroll: true });
   const sel = window.getSelection();
   if (sel) {
     sel.removeAllRanges();
     sel.addRange(range);
   }
+  if (hooks?.onInsertHtml) {
+    hooks.onInsertHtml(html);
+    return;
+  }
+  hooks?.onBeforeMutate?.();
 
   const applied =
     typeof document.execCommand === "function" && document.execCommand("insertHTML", false, html);
@@ -691,6 +697,26 @@ function applyInputReplacement(
   inputEl.focus({ preventScroll: true });
   inputEl.setRangeText(text, start, end, "end");
   inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function dispatchContextPlainTextPaste(
+  editableRoot: HTMLElement,
+  targetRange: Range,
+  clipText: string,
+  hooks: EditorContextHooks | undefined,
+): void {
+  if (hooks?.onInsertText) {
+    editableRoot.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(targetRange);
+    }
+    hooks.onInsertText(clipText);
+    return;
+  }
+  applyContentEditableReplacement(editableRoot, targetRange, clipText);
+  hooks?.onAfterPaste?.();
 }
 
 function isPointInsideRange(range: Range, clientX: number, clientY: number): boolean {
@@ -900,6 +926,32 @@ export function inspectAppContextTarget({
       if (navigator.clipboard?.read) {
         try {
           const items = await navigator.clipboard.read();
+          const tryPasteClipboardImgItem = async (
+            item: ClipboardItem,
+            imgType: string,
+          ): Promise<boolean> => {
+            if (!hooks?.onPasteImage) return false;
+            const blob = await item.getType(imgType);
+            const ext = imgType.split("/")[1] || "png";
+            const file = new File([blob], `pasted-image.${ext}`, { type: imgType });
+            editableRoot.focus({ preventScroll: true });
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(targetRange);
+            }
+            await hooks.onPasteImage(file);
+            return true;
+          };
+
+          for (const item of items) {
+            if (
+              item.types.includes("image/gif") &&
+              (await tryPasteClipboardImgItem(item, "image/gif"))
+            ) {
+              return true;
+            }
+          }
+
           let cachedHtml: string | null = null;
           if (hooks?.onTryPasteVaultHtml) {
             for (const item of items) {
@@ -920,16 +972,7 @@ export function inspectAppContextTarget({
 
           for (const item of items) {
             const imgType = item.types.find((t) => t.startsWith("image/"));
-            if (imgType && hooks?.onPasteImage) {
-              const blob = await item.getType(imgType);
-              const ext = imgType.split("/")[1] || "png";
-              const file = new File([blob], `pasted-image.${ext}`, { type: imgType });
-              editableRoot.focus({ preventScroll: true });
-              if (sel) {
-                sel.removeAllRanges();
-                sel.addRange(targetRange);
-              }
-              await hooks.onPasteImage(file);
+            if (imgType && (await tryPasteClipboardImgItem(item, imgType))) {
               return true;
             }
           }
@@ -957,8 +1000,7 @@ export function inspectAppContextTarget({
             if (item.types.includes("text/plain")) {
               const clipText = await item.getType("text/plain").then((blob) => blob.text());
               if (clipText) {
-                applyContentEditableReplacement(editableRoot, targetRange, clipText);
-                hooks?.onAfterPaste?.();
+                dispatchContextPlainTextPaste(editableRoot, targetRange, clipText, hooks);
               }
               return true;
             }
@@ -971,8 +1013,7 @@ export function inspectAppContextTarget({
       const clipText = await readClipboardPlainText();
       if (clipText === null) return false;
       if (clipText) {
-        applyContentEditableReplacement(editableRoot, targetRange, clipText);
-        hooks?.onAfterPaste?.();
+        dispatchContextPlainTextPaste(editableRoot, targetRange, clipText, hooks);
       }
       return true;
     },
@@ -983,8 +1024,7 @@ export function inspectAppContextTarget({
       const clipText = await readClipboardPlainText();
       if (clipText === null) return false;
       if (clipText) {
-        applyContentEditableReplacement(editableRoot, targetRange, clipText);
-        hooks?.onAfterPaste?.();
+        dispatchContextPlainTextPaste(editableRoot, targetRange, clipText, hooks);
       }
       return true;
     },

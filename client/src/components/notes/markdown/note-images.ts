@@ -13,10 +13,10 @@ import {
   hasVisibleContent,
   hasVisibleFragmentContent,
   inferImageAlignmentFromContext,
+  isCaretAtBlockBoundaryEnd,
   isCaretAtBlockBoundaryStart,
-  isCaretAtEndOfScope,
   isCaretAtStartOfScope,
-  isCaretOnVisualEdgeLine,
+  isCaretOnBlockEdgeLine,
   isInsideTag,
   normalizeEmptyBreak,
   placeCaretAtEnd,
@@ -338,8 +338,7 @@ export function resolveImageBoundaryBeforeDelete(editor: HTMLElement): HTMLImage
   if (!range) return null;
   const block = getClosestBlock(range.startContainer, editor);
   if (!block) return null;
-  const scope = getEditableScope(block);
-  if (!isCaretAtEndOfScope(scope, range)) return null;
+  if (!isCaretAtBlockBoundaryEnd(block, range)) return null;
 
   const nextImgBlock = getAdjacentImageBlock(editor, block, "next");
   return nextImgBlock ? nextImgBlock.querySelector("img") : null;
@@ -354,10 +353,8 @@ export function resolveArrowIntoImageBlock(
   const block = getClosestBlock(range.startContainer, editor);
   if (!block) return null;
 
-  const scope = getEditableScope(block);
-
   if (key === "ArrowRight") {
-    if (!isCaretAtEndOfScope(scope, range)) return null;
+    if (!isCaretAtBlockBoundaryEnd(block, range)) return null;
     const nextImgBlock = getAdjacentImageBlock(editor, block, "next");
     return nextImgBlock ? nextImgBlock.querySelector("img") : null;
   }
@@ -371,13 +368,13 @@ export function resolveArrowIntoImageBlock(
   if (key === "ArrowDown") {
     const nextImgBlock = getAdjacentImageBlock(editor, block, "next");
     if (!nextImgBlock) return null;
-    if (!isCaretOnVisualEdgeLine(scope, range, "last")) return null;
+    if (!isCaretOnBlockEdgeLine(block, range, "last")) return null;
     return nextImgBlock.querySelector("img");
   }
 
   const prevImgBlock = getAdjacentImageBlock(editor, block, "prev");
   if (!prevImgBlock) return null;
-  if (!isCaretOnVisualEdgeLine(scope, range, "first")) return null;
+  if (!isCaretOnBlockEdgeLine(block, range, "first")) return null;
   return prevImgBlock.querySelector("img");
 }
 

@@ -5,6 +5,28 @@ All notable changes to **TutIn** are documented in this file.
 ## [8.0.0-beta] - 2026-11-20
 
 ### Added, Changed & Removed
+
+- **Block-Scoped Triple-Click Selection Isolation (`clampTripleClickSelection`, `getScopeEndPoint` in `note-dom.ts`, `note-markdown.ts`, `rich-note-surface.tsx`):**
+  - Fixed Chromium triple-click selections (`detail >= 3`) spilling across non-text blocks (`<div data-note-image-block="true">`, `<hr>`), nested child lists (`<ul>`/`<ol>` inside `<li>`), trailing `<p>` boundaries, or `[data-md-syntax]` spans by adding `clampTripleClickSelection` (and prioritizing `getLiOwnChildLimit` before `getLastDescendantTextNode` inside `getScopeEndPoint`) across both editable `RichNoteSurface` (`selectionchange` + `mouseup`) and selectable read-only `RichNoteHtmlContent`. Guarded editor-shell padding single-click handling (`e.detail <= 1`) so double/triple-clicking beside short lines in notes with images keeps selections intact, while preserving free drag selection and `<pre><code>` single-line triple-clicks.
+- **Selection-Preserving Paste & Triple-Click Whole-Line Replacement (`client/src/components/notes/markdown/note-dom.ts`, `client/src/components/notes/note-markdown.ts`, `client/src/components/notes/rich-note-surface.tsx`, `client/src/lib/spellcheck.ts`, `docs/UI_UX_SYSTEM.md`, `docs/ARCHITECTURE.md`):**
+  - **Root-Cause Fix for Selection Collapse on Paste & Formatting (`getCaretBookmark` / `restoreCaretBookmark`):** Extended `CaretBookmark` in `note-dom.ts` (`serializeBookmarkPoint`, `resolveBookmarkPoint`) to serialize and restore both `anchor` and `focus` endpoints via `sel.setBaseAndExtent` (handling closing syntax spans and filtering `[data-md-syntax]` children from Element offsets), fixing `stripSyntaxBeforeExecCommand` collapsing non-collapsed selections—such as triple-clicked lines—to offset `0` before `insertCleanHtmlIntoEditor` (`Ctrl+V` / context paste), `Ctrl+B`/`Ctrl+I`, `toggleInlineWrapperCommand`, and toolbar commands.
+  - **Source-Level Triple-Click Copy & Block-Boundary Paste Integrity (`pruneEmptyCloneBoundaries`, `normalizePasteSelectionRange`, `tryReplaceWholeBlocksOnPaste`):** Pruned hollow boundary `cloneContents()` shells (`<p></p>`, `<li></li>`, `br.Apple-interchange-newline`) in `extractRangeClipboardPayload` and `sanitizeClipboardHtml` so triple-click copies from other cards never append ghost blank lines or empty checkboxes; clamped spilling `(nextBlock, 0)` triple-click selections back to the end of the preceding covered block via `normalizePasteSelectionRange`; replaced whole selected top-level blocks / `<li>` items cleanly via `tryReplaceWholeBlocksOnPaste` (unifying empty-`<li>` and full-selection list replacement); and routed context-menu plain-text paste (`dispatchContextPlainTextPaste` / `onInsertText` in `spellcheck.ts`) through shared `insertPlainTextIntoEditor`.
+- **Full-Resolution WebP Note Screenshots, Single-Pass Crop & Viewport-Fitted Lightbox (`client/src/lib/media-store.ts`, `client/src/components/player/course-player.tsx`, `client/src/components/notes/rich-note-surface.tsx`, `client/src/components/notes/image-lightbox-modal.tsx`, `docs/UI_UX_SYSTEM.md`, `docs/ARCHITECTURE.md`):**
+  - **1920px Single-Pass WebP Capture & Compression (`media-store.ts`, `course-player.tsx`, `rich-note-surface.tsx`):** Added shared `NOTE_SCREENSHOT_MAX_WIDTH = 1920`, `NOTE_SCREENSHOT_QUALITY = 0.92`, and `canvasToPreferredDataUrl` in `media-store.ts` (enabling `imageSmoothingQuality = "high"` in `compressImageFileToBlob` and raising its defaults from `1200px` / `0.85` to `1920px` / `0.92` while keeping course/avatar thumbnail callers explicit). Updated `captureVideoFrame` (`course-player.tsx`, raising cap from `960px` JPEG `0.86` -> `1920px` WebP `0.92` and fallback frame from `800×450` -> `1280×720`) and `InPlaceImageCropOverlay` (`rich-note-surface.tsx`, replacing the `1200×800` JPEG `0.90` cap with `NOTE_SCREENSHOT_MAX_WIDTH` WebP `0.92`) so screenshots retain full 1080p legibility for zoomed Canvas inspection and bypass redundant second/third lossy re-compression in `compressImageFileToBlob`.
+  - **Viewport-Fitted Lightbox Opening (`ImageLightboxModal`):** Measured loaded `naturalWidth`/`naturalHeight` and window resize dimensions to size opened images proportionally to `90vw × 84dvh` (up to `2.5×` upscale cap) at `100%` zoom, keeping inline `288×220px` note thumbnails compact while making both new 1080p captures and existing saved `960×540`/cropped screenshots immediately readable when clicked.
+- **Obsidian-Consistent Inline Delimiter Traversal & Syntax-Aware Block Boundary Checks (`client/src/components/notes/markdown/note-dom.ts`, `client/src/components/notes/markdown/note-inline.ts`, `client/src/components/notes/markdown/note-images.ts`, `client/src/components/notes/markdown/note-live-preview.ts`, `client/src/components/notes/markdown/note-blocks.ts`, `docs/UI_UX_SYSTEM.md`, `docs/ARCHITECTURE.md`):**
+  - **Root-Cause Fix for Closing Syntax Boundary Jumps (`isCaretAtEndOfScope`, `isCaretAtBlockBoundaryEnd`, `isCaretOnBlockEdgeLine`):** Fixed `isCaretAtEndOfScope` in `note-dom.ts` to mirror `isCaretAtStartOfScope` (checking `endContainer` containment, stripping only `[data-task-checkbox]`, preserving active `[data-md-syntax]` delimiter text, and blocking on remaining `img, hr, pre, ul, ol, li`), preventing `ArrowRight` and `Delete` inside active inline closing delimiters (`==`, `**`, `*`, `~~`, `` ` ``, `](url)`) from prematurely selecting adjacent image blocks, activating `<hr>`, deleting next dividers, or merging next blocks. Added shared `isCaretAtBlockBoundaryEnd` and `isCaretOnBlockEdgeLine` helpers so `<pre data-md-active="true">` (`code-open` / `code-close`) and task lists with nested `<ul>`/`<ol>` respect visual and logical block edges consistently across `note-images.ts`, `note-live-preview.ts`, and `note-blocks.ts`, and added `placeCaretAtLogicalOffset`, `getLogicalTextLength`, and shared `getLogicalCaretOffsetInNode` in `note-dom.ts`.
+  - **Character-by-Character Obsidian Inline Arrow Navigation (`resolveInlineBoundaryOnArrow`, `note-inline.ts`, `note-live-preview.ts`):** Refactored `resolveInlineBoundaryOnArrow` (unifying `stepOutAfterInline` / `moveCaretAfterInline` and adding `enterInlineAtEdge`, `stepThroughEdgeAndExit`, `stepAcrossSyntaxEdgeToContent`, and `resolveArrowInsideInline`) so `ArrowRight` / `ArrowLeft` steps character-by-character across revealed closing/opening syntax spans—including multi-node `[label](url)` links and nested marks like `***bold italic***`—and immediately exits and hides markers upon crossing the final delimiter character, enters inactive inline marks cleanly from adjacent plain text or `\u200B` anchors from either direction, skips embedded `\u200B` anchors without dead cursor stops, and preserves valid caret placement in `cleanZeroWidthInsideElement` (`note-live-preview.ts`) when cleaning transient anchors inside outer inline wrappers.
+- **Animated GIF Support Across Notes & Canvas + Dimmed Dark-Mode `==highlight==` Styling (`client/src/lib/media-store.ts`, `client/src/lib/spellcheck.ts`, `client/src/components/notes/rich-note-surface.tsx`, `client/src/components/notes/image-lightbox-modal.tsx`, `client/src/components/canvas/course-canvas-page.tsx`, `client/src/styles.css`, `server/routes/notes.js`, `docs/UI_UX_SYSTEM.md`, `docs/ARCHITECTURE.md`):**
+  - **Preserved Animated GIFs on Upload, Drag-Drop & Paste (`media-store.ts`, `rich-note-surface.tsx`, `course-canvas-page.tsx`, `spellcheck.ts`, `image-lightbox-modal.tsx`, `server/routes/notes.js`):** Bypassed `<canvas>` WebP re-encoding in `compressImageFileToBlob` and skipped fuzzy frame-0 thumbnail deduplication in `saveMediaBlob` for `image/gif` / GIF-header (`GIF87a`/`GIF89a`) blobs so multi-frame animations stay intact and deduplicate accurately by full-file SHA-256 on the server; added shared `extractImageFilesFromDataTransfer`, `isSupportedImageFile`, `hasAnimatedGifHtmlCandidate`, `resolveClipboardImageUrisFromHtml`, and `tryImportGifUrlToVault` helpers so uploading, dropping, and pasting GIFs from OS Explorer, cross-course notes, `data:image/gif` payloads, remote `.gif` URLs, or browser "Copy image" HTML+PNG clipboards keep full animation in both Notes and Canvas cards (instead of flattening to static frame-0 WebP/PNG); relaxed `server/routes/notes.js` data-URL regex for parameterized base64 headers; and inferred the download file extension (`image.gif`, etc.) in `ImageLightboxModal`.
+  - **Dimmed Warm Amber `==highlight==` Token (`styles.css`):** Added `--note-mark-bg` (`oklch(0.91 0.085 90 / 0.62)` light, dimmed `oklch(0.82 0.145 90 / 0.34)` dark) and `.note-editor mark` / `.note-content mark` rules (`color: inherit`, subtle `0.06em 0.2em` padding, `3px` radius, `box-decoration-break: clone`) replacing the oversaturated native browser `#ffff00` yellow highlight in dark mode.
+- **Clean Programmatic Block-Join (`Backspace` / `Delete`) & Inline Code Line-Merge Protection (`client/src/components/notes/markdown/note-blocks.ts`, `client/src/components/notes/markdown/note-inline.ts`, `docs/ARCHITECTURE.md`, `docs/UI_UX_SYSTEM.md`):**
+  - **Eliminated Chromium `MergeParagraphs` Inline-Code Corruption (`mergeEditableBlockInto`, `removeSoftBreakAtCaret`):** Intercepted `Backspace` at block/soft-`<br>` boundaries and `Delete` at block-end/pre-`<br>` boundaries in `note-blocks.ts` via shared helpers (`mergeEditableBlockInto`, `removeSoftBreakAtCaret`, `placeCaretAtJoinSeam`, `getAdjacentBrAtCaret`, and `removePrecedingDividerOrEmptyBlock`), moving `<code>` and other inline marks intact across paragraph (`<p>`/`<div>`/`<h1..h6>`/`<blockquote>`/list) and `<br>` joins and deactivating syntax cleanly at the join seam instead of letting Blink unwrap `<code>` into `<span style>` -> plain `` `text` ``. Deduplicated repeated preceding-`<hr>`/empty-block checks across `<pre>` and heading/blockquote `Backspace` branches.
+  - **Line-Start `\u200B` & Left-Edge Click Boundary Fixes (`handleMarkdownDelimiterBackspace`, `exitInlineMarkOnClick`):** Fixed `handleMarkdownDelimiterBackspace` step #5 to clear standalone zero-width anchors at `offset === 0` as well as `offset > 0` before running block merges, and made `exitInlineMarkOnClick` symmetric (RTL/LTR-aware) so clicking to the left of an inline mark at line start places the caret cleanly outside its opening delimiter.
+- **Source-Level List Copy/Paste Integrity & Shared Paste Pipeline (`client/src/components/notes/markdown/note-dom.ts`, `client/src/components/notes/markdown/note-export.ts`, `client/src/components/notes/note-markdown.ts`, `client/src/components/notes/rich-note-surface.tsx`, `client/src/lib/media-store.ts`, `client/src/lib/spellcheck.ts`, `docs/ARCHITECTURE.md`, `docs/UI_UX_SYSTEM.md`):**
+  - **Preserved List Ancestors During Range Copy (`extractRangeClipboardPayload`):** Fixed `range.cloneContents()` dropping the enclosing `<ul>` / `<ol>` / `<ul data-task-list="true">` wrapper whenever a copy selection stays inside a single list container (which previously wrote bare orphan `<li>` nodes to the clipboard, triggering unstyled native white browser discs beside indented text after paste). Partial inline selections inside a single `<li>` continue copying as plain/inline content.
+  - **Shared Canonical List Invariant Normalizer (`normalizeListStructure`):** Added `normalizeListStructure` in `note-dom.ts` (invoked by `extractRangeClipboardPayload`, `sanitizeClipboardHtml`, `sanitizeStoredNoteHtml`, `serializeContainerMediaHtml`, `noteHtmlToMarkdown`, `cutEditorRange`, and `finalizePastedDom`) to lift `<ul>`/`<ol>`/`<li>` out of `<p>`/`<h1>`–`<h6>`, wrap contiguous orphan `<li>` runs into matching `<ul>` / `<ul data-task-list="true">` / `<ol>` parents (healing already-saved cards automatically on read/edit/export), fix malformed direct nested lists or stray non-`<li>` children, restore missing task checkboxes/`data-task-content` spans on partially copied task items, and prune empty list shells.
+  - **Eliminated Copy/Save/Paste Pipeline Duplication:** Extracted `stripTransientEditorArtifacts` in `note-dom.ts` to deduplicate identical cleanup logic between `extractRangeClipboardPayload` and `serializeContainerMediaHtml` (`media-store.ts`), added `li` to `extractSameCourseVaultImageUrisFromHtml`, added `onInsertHtml` in `spellcheck.ts` so keyboard `Ctrl+V` and context-menu Paste share one unified `insertCleanHtmlIntoEditor` + `finalizePastedDom` path (running `stripSyntaxBeforeExecCommand` before insertion, cleanly replacing an empty placeholder `<li>` instead of nesting a ghost outer bullet, and applying `stripChromiumInlineArtifacts`, `unwrapParagraphsInListItems`, and `normalizeListStructure` afterward).
 - **60–120 FPS Canvas Camera Pipeline & Curved Log-Zoom Easing (`client/src/components/canvas/use-canvas-camera.ts`, `client/src/components/canvas/canvas-dot-grid.tsx`, `client/src/components/canvas/canvas-edges.tsx`, `client/src/components/canvas/canvas-artboard.tsx`, `client/src/components/canvas/canvas-card.tsx`, `client/src/components/canvas/canvas-hud.tsx`, `client/src/components/canvas/canvas-ink-layer.tsx`, `client/src/components/canvas/canvas-notes-drawer.tsx`, `client/src/components/canvas/course-canvas-page.tsx`, `client/src/components/pages/roadmap-page.tsx`, `client/src/components/notes/image-lightbox-modal.tsx`, `client/src/components/modals/settings-modal.tsx`, `docs/`):**
   - **Ref-Driven `rAF` Camera Engine (`useCanvasCamera`):** Decoupled live pan/zoom state (`x`, `y`, `zoom`) from React state across both `CourseCanvasPage` and `RoadmapPage`. Wheel and pointer gestures accumulate onto target camera coordinates and animate via a frame-rate-independent `requestAnimationFrame` loop (`log(zoom)` exponential smoothing with exact cursor-anchor translation `(nextZ - curZ) / (tarZ - curZ)`), updating `worldStageRef`, `<CanvasDotGrid>`, `<CanvasEdgesLayer>`, and `{zoom}%` readout refs imperatively while toggling `will-change: transform` and `--canvas-zoom` only during/after motion for crisp text re-rasterization on settle.
   - **Trackpad Pinch Isolation & Curved Programmatic Transitions:** Normalized wheel deltas across pixel/line/page modes with distinct `wheel` (smooth ~140ms curved deceleration), `pinch` (tight 1:1 tracking), and `programmatic` (`+`/`-`, `Fit (0)`, `100%`, `Focus card`, and `Arrange` transitions) damping curves. Enabled synthetic trackpad pinch-to-zoom (`e.ctrlKey` without physical `Control`/`Meta` keys held) while keeping physical `Ctrl/Cmd + Scroll` disabled per user preference, and preserved `Alt + Scroll` + `Alt + Middle-Drag`. Updated `ImageLightboxModal` wheel zooming to use normalized exponential steps without CSS transition lag.
@@ -61,6 +83,7 @@ All notable changes to **TutIn** are documented in this file.
 ## [7.0.0] - 2026-11-18
 
 ### Added, Changed & Removed
+
 - **Vault `.tutin/subtitles/` Folder Standardization (`server/utils/courseAssets.js`, `server/routes/transcripts.js`, `server/services/courseScanner.js`, `server/database.js`, `docs/`, all `D:\Master Classes` vaults):**
   - Standardized vault subtitle storage from `.tutin/captions/` to `.tutin/subtitles/` (matching the app's unified `Subtitles` naming alongside `notes/`, `dubs/`, and `summaries/`), migrated all existing course `.tutin/captions/` directories in `D:\Master Classes` into `.tutin/subtitles/`, added automatic legacy `.tutin/captions/` -> `.tutin/subtitles/` relocation inside `migrateLegacyCourseAssets()`, added `getSubtitlesDir()` and `remapVaultSubtitlePath()` alongside `migration009` in `database.js` so existing SQLite `subtitle_sources` paths and `Master`/`Source` flags stay intact.
 - **Removed Dub Auto-Ducking & Renamed `Background audio` Options to `Off` | `Music & SFX` (`client/src/lib/app-settings.ts`, `client/src/lib/transcript-ai.ts`, `client/src/components/modals/settings-modal.tsx`, `client/src/components/modals/transcript-translate-modal.tsx`, `client/src/components/player/course-player.tsx`, `server/python/dubbing_server.py`, `server/routes/dubbing.js`, `server/services/dubbingService.js`, `server/utils/courseAssets.js`, `docs/`, `README.md`):**
@@ -136,6 +159,7 @@ All notable changes to **TutIn** are documented in this file.
   - Added 6 selectable neutral theme presets (`obsidian`, `zinc`, `neutral`, `stone`, `graphite`, plus the prior `classic` baseline for 1:1 A/B comparison) under **Settings -> General -> Theme**, persisted via `tutin-theme-preset` + SQLite `/api/settings`, hydrated synchronously in `client/index.html` to prevent first-paint flicker, and animated via `280ms` theme crossfades.
 
 ### Changed, Fixed & Removed
+
 - **Fixed Video Viewport Not Updating on Lesson Switch & Unreliable Playlist Clicks (`client/src/components/player/course-player.tsx`):**
   - Fixed `<video>` elements accumulating in the DOM (instead of being replaced) when switching lessons, caused by duplicate React keys between sibling `<video>` and `<VideoCaptionOverlay>` elements sharing the same `currentLesson.lessonId` key. Prefixed all element keys inside the video frame container (`video-`, `yt-`, `drive-`, `captions-`) to ensure unique sibling keys and correct React reconciliation.
   - Fixed stale `useEffect` dependencies for PiP and volume/muted event listeners that prevented re-attachment to the new `<video>` element after lesson switch.
@@ -158,7 +182,7 @@ All notable changes to **TutIn** are documented in this file.
   - Removed the fixed height floor (`min-h-[100px]` / `min-h-[68px]`) and `max-h-[280px]` internal scroll cap on `CoursePlayer`'s `RichNoteEditor` (`editorClassName="min-h-0"`, `minHeightClassName=""`, `maxHeightClassName=""`, `wrapperPaddingClassName="px-4 pt-3.5 pb-5"`) and shortened the composer placeholder to `"Write a note…"` so the Notes tab composer and edit cards resize continuously to fit typed or pasted content without clipping or bottom emptiness.
 - **Obsidian Live Preview Lists, Fenced Code Blocks, Homogeneous Markdown Architecture & NotesTab Spacing (`client/src/components/notes/markdown/note-specs.ts`, `note-inline.ts`, `note-dom.ts`, `note-live-preview.ts`, `note-blocks.ts`, `note-images.ts`, `note-export.ts`, `client/src/components/notes/note-markdown.ts`, `client/src/components/notes/rich-note-surface.tsx`, `client/src/components/player/course-player.tsx`, `client/src/styles.css`):**
   - **List Live Preview (`ul`, `ol`, `li[data-task]`):** Added editable/selectable `[data-md-syntax="list"]` markers whenever the caret enters a list item or a non-collapsed drag/keyboard selection overlaps its own inline range (`getLiOwnChildLimit`, preventing nested child selections from falsely revealing parent markers): preserves `-`/`*`/`+` bullets (`data-md-bullet`), `1.`/`1)` delimiters (`data-md-delim`, keeping native `ol` numbering continuous via `counter(list-item)` `::before` counters), and `- [ ]`/`- [x]` tasks with live `[ ]` <-> `[x]` state sync, `--note-list-indent` nested sublist indent continuity, Backspace unwrapping on non-empty markers, and `onMouseDown` isolation on `input[data-task-checkbox="true"]` so direct checkbox clicks toggle state cleanly without jumping the caret into `<li>`.
-  - **Code-Fence Live Preview (`pre`):** Added editable `code-open` (```` ```lang ````) and `code-close` (```` ``` ````) syntax spans inside active `<pre data-md-active="true">` blocks (hiding `code[data-lang]::before` while active), live `code[data-lang]` updates as the language string changes, unwrapping broken fences back into `<p>` lines, navigation/Backspace/Delete/Enter boundary guards across fences, and triple-backtick entry protection (`!beforeInNode.endsWith("``")`).
+  - **Code-Fence Live Preview (`pre`):** Added editable `code-open` (` ```lang `) and `code-close` (` ``` `) syntax spans inside active `<pre data-md-active="true">` blocks (hiding `code[data-lang]::before` while active), live `code[data-lang]` updates as the language string changes, unwrapping broken fences back into `<p>` lines, navigation/Backspace/Delete/Enter boundary guards across fences, and triple-backtick entry protection (`!beforeInNode.endsWith("``")`).
   - **Homogeneous Markdown Refactor:** Extracted shared Markdown specs/builders (`note-specs.ts`) and inline delimiter/wrapper/boundary handlers (`note-inline.ts`), eliminated duplicate DOM/scope/HR helpers across `note-dom.ts`, `note-live-preview.ts`, `note-blocks.ts`, `note-images.ts`, and `rich-note-surface.tsx` (`getTopLevelBlock`, `getEditableScope`, `resolveFocusTarget`, `normalizeEmptyBreak`, `isStandaloneHrBlock`, `hasOwnInlineContent`, `stripZeroWidth`), preserved list bullet/delimiter attrs and `<ol start>` in `sanitizeClipboardHtml` & `noteHtmlToMarkdown`, and removed a duplicate `font-size: 0.85em` declaration in `styles.css`.
   - **NotesTab Spacing & Ring Clearance (`course-player.tsx`):** Updated `NotesTab` action bar spacing (`px-3 pb-3 pt-1` -> `px-3 pb-2.5 pt-3`) and scrollable note feed padding (`px-3 pb-4` -> `px-3 pt-1.5 pb-4`) so `+ Add note` sits cleanly centered between the tab bar and notes list without clipping top `ring-1` outlines on active composer/edit cards.
 - **Obsidian-Style Double-Click Canvas Card Edge Fit & Tight Sizing Floors (`client/src/components/canvas/canvas-card.tsx`, `client/src/components/canvas/course-canvas-page.tsx`, `client/src/lib/course-canvas.ts`):**
@@ -209,6 +233,7 @@ All notable changes to **TutIn** are documented in this file.
   - **Documentation Sync (`README.md`, `docs/ARCHITECTURE.md`, `docs/UI_UX_SYSTEM.md`, `CHANGELOG.md`):** Documented `migration008`, `PATCH /api/canvas/:courseId/viewport`, cascading note-to-canvas deletions, client memoization, and sanitization rules while removing the non-existent `POST /api/canvas/:courseId/sync-notes` doc entry.
 
 ### Added & Changed
+
 - **In-Place Inline Image Cropping & Smart Post-Image Line Placement (`client/src/components/notes/rich-note-surface.tsx`):**
   - Replaced the isolated `InlineImageCropper` banner (which hid `.note-editor` and all surrounding note text) with `InPlaceImageCropOverlay` rendered directly over the target image in `wrapperRef` (scaled accurately across Canvas zoom levels via `measureImageLocalRect` and kept synced via `ResizeObserver`).
   - Added Figma/Notion-style 8-handle resizing (`nw`, `n`, `ne`, `e`, `se`, `s`, `sw`, `w`), Shift aspect-ratio lock, interior crop pan / fresh marquee draw, drag-time rule-of-thirds guides, target-image-only outer veil dimming (`bg-black/55`), `Enter`/`Escape` keyboard shortcuts, and a floating `Reset` / `Cancel` / `Apply` bar that commits cropped media in-place with full undo support while keeping surrounding note text completely visible.
@@ -253,6 +278,7 @@ All notable changes to **TutIn** are documented in this file.
   - Unified `Master` and `Source` in the UI into a single `Source` indicator (`normalizeSubtitleSources` always assigns a default `is_ai_source`, and `POST /:videoId/make-source` also marks the selected track `is_master: true` for its language).
 
 ### Fixed
+
 - **General Settings: `Progress mode`, `Auto-detect covers` & Live `System` Theme (`server/routes/courses.js`, `server/routes/filesystem.js`, `client/src/lib/courses.ts`, `client/src/lib/file-system.ts`, `client/src/components/player/course-player.tsx`, `client/src/components/layout/app-shell.tsx`):**
   - Persisted `progressCalculationMode` directly inside the `POST /api/courses/recalculate-progress` SQLite transaction to eliminate the `180ms` settings-sync race condition, added shared `calculateCourseCompletionPercentage` so `CoursePlayer`'s `PlaylistTab` progress bar and `computeSyncPreview` match `Duration` vs `Videos` progress live, wired `autoDetectThumbnails` through `scanCourseFolder` / `/api/fs/scan` (accepting both `path` and `folderPath`), and added a live `prefers-color-scheme` change listener when `Appearance` is set to `System`.
 - **`Master` & `Source` Track Resolution (`client/src/components/player/course-player.tsx`, `client/src/components/modals/transcript-translate-modal.tsx`):**
@@ -274,16 +300,19 @@ All notable changes to **TutIn** are documented in this file.
   - Replaced unmapped legacy utility classes (`bg-bg-elevated`, `bg-bg-surface`, `bg-bg-primary`, `bg-bg-hover`, `border-border-default`, `border-border-subtle`, `text-text-*`, `bg-accent-amber`, `shadow-modal`) with active OKLCH semantic design tokens (`bg-card`, `bg-secondary/*`, `border-border/50`, `bg-primary`/`bg-primary-soft`, `shadow-workspace`) and shared `<Button>`, `<DialogHeader>`, and `<DialogDescription>` primitives so the modal, dropdowns, and footer actions render solidly in both dark and light themes.
 
 ### Removed & Fixed
+
 - **Legacy Caption Compatibility Removal & Vault/DB Migration (`server/utils/captionParser.js`, `server/utils/courseAssets.js`, `server/services/courseScanner.js`, `server/routes/transcripts.js`, `D:\Master Classes\**\.tutin\captions`, `%APPDATA%/TutIn/tutin.db`):**
   - Removed legacy `Captions/` directory fallbacks, `.source.vtt` / `-uploaded.` / `.tts.json` sidecar handling, and `origin: 'existing'` migration shims across server utilities, scanner, and transcript routes so all captions resolve strictly inside `.tutin/captions/<videoBase>[|-u<N>|-generated].<lang>.vtt` with sibling subtitles clause-normalized via `normalizeCuesIntoClauses`.
   - Fixed `extractLangCode` Unicode NFD diacritic folding and endonym support (`Deutsch`, `Español`, `Français`, `Italiano`, `Português`, `deu`) while enforcing trailing-suffix matching to avoid false language matches on title words (`"de"`, `"en"`, `"el"`).
   - Migrated all existing course folders in `D:\Master Classes` and SQLite (`tutin.db`, pre-migration backup saved to `tutin.db.pre-caption-migration.bak`): deleted `5` redundant `Captions/`/`captions/` folders, `3` `.tts.json` sidecars, and `10` duplicate `.source.vtt` files; converted `10` word-per-cue `.source.vtt` files into clause-grouped `-generated.en.vtt`; renamed `10 - Diseña tu propio proceso creativo.ar.vtt` to `-generated.ar.vtt`; rescued `Mobiliario` `001` `.de.vtt` Spanish cues into `.es.vtt`; imported `27` `origin: 'existing'` sibling `.srt` tracks into `.tutin/captions/`; and reconciled `108` DB video rows (`121` verified tracks across `66` videos).
 
 ### Added
+
 - **Clickable Instructor Profile Links (`client/src/components/layout/app-shell.tsx`, `client/src/components/player/course-player.tsx`, `client/src/components/player/curriculum-manager.tsx`):**
   - Made the instructor avatar + name clickable to navigate directly to `/instructors?instructor=<slug>` (`normalizeInstructorSlug(course.instructor)`) from `CourseCard` (`relative z-20` above the card overlay link), `CoursePlayer`, and `CurriculumManager`.
 
 ### Added & Changed
+
 - **AI Transcript Generation, Clause-Level Subtitle Translation & Multi-Track Management (`server/routes/transcripts.js`, `server/utils/courseAssets.js`, `server/utils/aiTranslation.js`, `server/workers/translationWorker.js`, `server/services/dubbingService.js`, `server/services/courseScanner.js`, `client/src/lib/transcript-ai.ts`, `client/src/lib/whisper-worker.ts`, `client/src/lib/languages.ts`, `client/src/components/modals/transcript-translate-modal.tsx`, `client/src/components/player/course-player.tsx`, `client/src/components/player/curriculum-manager.tsx`, `client/src/components/modals/settings-modal.tsx`):**
   - Restored and refined AI speech-to-text transcription (`POST /api/transcripts/:videoId/transcribe` with backend `faster-whisper` + Silero VAD word timestamps and automatic WebGPU/WASM `whisper-worker.ts` fallback) and 27-language subtitle translation (`POST /api/transcripts/:videoId/translate` using offline `Xenova/nllb-200-distilled-600M` worker threads + OpenRouter sliding-window isochrony translation for `ar-eg` Egyptian and `ar-sa` Saudi dialects).
   - Replaced legacy 1.5 GB BERT punctuation models with zero-weight acoustic pause + discourse marker clause normalization (`normalizeCuesIntoClauses`, `1.5s–6.5s`, max ~84 chars) ready for both subtitles and future XTTS voice dubbing.
@@ -291,6 +320,7 @@ All notable changes to **TutIn** are documented in this file.
   - Wired single-lesson and batch background transcription/translation queues (`TranscriptTranslateModal`, `useTranscriptJobs`), track management menus, and live progress/cancel controls across `CoursePlayer`, `CurriculumManager`, and `SettingsModal` (`AI` tab).
 
 ### Added & Fixed
+
 - **Qualified Watch History Across Local, YouTube, Google Drive & External Courses (`client/src/lib/watch-history.ts`, `client/src/components/player/course-player.tsx`, `client/src/components/layout/app-shell.tsx`, `client/src/components/pages/history-page.tsx`, `client/src/lib/course-lessons.ts`, `client/src/lib/courses.ts`, `server/routes/videos.js`, `server/routes/courses.js`, `server/routes/analytics.js`):**
   - Decoupled playback resume saving (`watch_progress` / `last_watched_position`) from watch history registration (`last_watched_at` / `courses.last_accessed`) via `recordHistory` and added `POST /api/courses/:id/access` for explicit engagement timestamps, while initializing `last_accessed_click_time` to `NULL` on new course creation and excluding YouTube/Drive courses with URLs from bogus `_ext_mock` entries.
   - Added duration-aware active threshold helper `getHistoryThresholdSeconds` (up to `15s`, scaling `3s`–`15s` for shorter clips, `10s` unknown fallback) and fixed `progressSaveTimerRef` initialization (`Date.now()`) plus buffering/seeking guards on `<video>` alongside `visibilitychange` + `pagehide` `keepalive` flushes so accidental 1-second plays or opens no longer enter History.
@@ -298,29 +328,34 @@ All notable changes to **TutIn** are documented in this file.
   - Wired shared `8s` external-tab bounce filtering (`trackExternalCourseOpen` using `blur`/`focus`/`visibilitychange`/`pagehide`) across `CourseCard`, `CourseMenu`, `HistoryRow`, and `CoursePlayer` external resource links.
 
 ### Fixed & Changed
+
 - **Side-by-Side Canvas `Reset arrangement` & Freeform Zone Coexistence (`client/src/lib/course-canvas.ts`, `%APPDATA%/TutIn/tutin.db`, `Domestika/.tutin/canvas.json`):**
   - Fixed a stale group-reference bug in `tidyAllCanvasArtboards` where calling `next = tidyVideoArtboard(next, g.id)` inside the `ordered` loop cloned `next.groups` on the first iteration, causing all subsequent Artboards (`M1L4`–`M1L7`) to mutate detached group objects and remain at their old/scattered coordinates.
   - Reflowed all Artboards (`reflowAutoVideoGroup`) in-place before invoking `fitArtboardsToChildren`, preventing un-tidied Video Artboards (`vgroup-...-5`) from stretching (`width: 754, y: -201`) to wrap pre-reset card coordinates and overlapping neighbor columns.
   - Replaced per-column obstacle hopping with a contiguous two-zone spatial layout: Video Artboards (`M1L1 → M1L2 → ...`) always arrange strictly side-by-side at `y = 96` (`52px` gap), followed by populated Custom Artboards; non-colliding loose user cards and unparented strokes remain untouched in place, while any loose cards or unparented strokes that would be buried under the Artboard row shift into a clean Freeform Zone immediately to the right of the last Artboard (`x = cursorX, y = 96`).
-  - Pruned empty legacy v1 `cnode_group_*` shells whose lecture cards were recalled into Video Artboards, and repaired *Design Your Own Creative Process* (`5` side-by-side Video Artboards `M1L3`–`M1L7` at `x = 80, 472, 864, 1256, 1648, y = 96, width = 340`, plus the user's standalone note and image at `x = 2040`).
+  - Pruned empty legacy v1 `cnode_group_*` shells whose lecture cards were recalled into Video Artboards, and repaired _Design Your Own Creative Process_ (`5` side-by-side Video Artboards `M1L3`–`M1L7` at `x = 80, 472, 864, 1256, 1648, y = 96, width = 340`, plus the user's standalone note and image at `x = 2040`).
 
 ### Changed & Fixed
+
 - **Course Card Top-Right Frosted 3-Dots Menu & Hover Continuity (`client/src/components/layout/app-shell.tsx`):**
   - Returned `CourseMenu` (`MoreVertical`) to the top-right corner of the thumbnail (`top-3 right-3 z-20`) so card titles regain full width, using a lightweight translucent frosted glass trigger (`size-8 rounded-lg bg-card/85 dark:bg-white/15 backdrop-blur-md`) matching the center action button instead of a heavy dark patch over artwork.
   - Set `<DropdownMenu modal={false}>` alongside `data-menu-open` exit-grace tracking (`handleMenuOpenChange`) so Radix never sets `pointer-events: none` on `<body>` when opened—preventing hover drop on click and re-hover flicker on `Escape` across both Home and Instructor pages.
 
 ### Fixed
+
 - **Persistent Root `AppShell` & Continuous Nav Rail Transitions (`client/src/routes/__root.tsx`, `client/src/routes/*.tsx`, `client/src/components/layout/app-shell.tsx`):**
   - Moved `<AppShell>` from individual route files into `RootLayout` (`routes/__root.tsx`) wrapping `<Outlet />` so `IconDock`, modals, and theme/settings state remain mounted across every route navigation instead of unmounting and remounting on each click.
   - Removed `lastSettledNavIndex` and the single-`requestAnimationFrame` mount workaround in `IconDock` (whose CSS transition was coalesced away on cached route transitions after the first navigation per reload); the persistent `bg-accent` capsule and left indicator pill now slide smoothly on every route switch, while `<main>` resets scroll on `pathname` changes and applies directional `navMotion` entry transitions keyed by `pathname`.
 
 ### Changed
+
 - **Flat Thumbnails, Optional Instructors & Clearer Course Sort Labels (`client/src/components/`, `client/src/lib/`):**
   - Removed the lower dark gradient overlays (`bg-gradient-to-t from-black/*`) from both `CourseThumbnail` (dropped unused `showOverlay` prop/overlays) and `CourseCard` (retained only the full-surface `bg-black/30` hover dim behind the center action icon).
   - Stopped fabricating `"Instructor"` (in `mapApiCourse`, `importScannedLocalCourse`, and `AddCourseModal`), `"External"`, or `"Self-paced"` when a course has no instructor, and hid empty instructor avatar/label rows across `CourseCard`, `CoursePlayer`, `CurriculumManager`, and `RoadmapPage` while using `flex h-full flex-col` + `mt-auto pt-5` on cards so grid progress bars stay aligned.
   - Renamed `COURSE_SORT_OPTIONS` from `["Recently opened", "Progress", "Course title"]` to `["Recent", "Progress", "A–Z"]` (`courses.ts`, `HomePage`, `InstructorsPage`).
 
 ### Changed & Fixed
+
 - **Animated Left Nav Rail & Directional Page Transitions (`client/src/components/layout/app-shell.tsx`, `client/src/styles.css`):**
   - Replaced static per-button active highlights in `IconDock` with a shared GPU-composited (`translate3d` over `250ms cubic-bezier(0.22, 1, 0.36, 1)`) sliding `bg-accent` highlight capsule and left indicator bar (`lastSettledNavIndex` persistence across route mounts), paired with subtle icon hover/press micro-interactions (`motion-reduce` safe) and directional workspace entry transitions (`animate-page-enter-down` / `animate-page-enter-up` for scrollable pages, `animate-page-fade` for `fixedViewport` canvases).
 - **`HH:MM:SS` Course Duration Tags & Optical Vertical Centering (`client/src/lib/format.ts`, `client/src/lib/courses.ts`, `app-shell.tsx`, `roadmap-page.tsx`, `history-page.tsx`):**
@@ -331,74 +366,88 @@ All notable changes to **TutIn** are documented in this file.
   - Added `data-menu-open` + short exit-grace tracking (`handleMenuOpenChange`) so opening the menu and pressing `Escape` keeps the card's hover state steady without un-hovering or re-triggering hover animations.
 
 ### Changed
+
 - **Canvas HUD Reset Arrangement Action (`client/src/lib/course-canvas.ts`, `client/src/components/canvas/canvas-hud.tsx`, `client/src/components/canvas/course-canvas-page.tsx`):**
   - Replaced the duplicate `<RotateCcw />` `Reset view` HUD button with `Reset arrangement` (`resetCanvasArrangement`, placed beside `Tidy` while keeping click-to-reset-view on the `{zoom}%` readout) to return all on-canvas course video cards (`detached` and `reassigned` alike) to their origin Video Artboards sorted chronologically by timestamp, reset Video Artboard widths and `layoutMode = "auto"`, drop empty Video Artboards, and realign columns via `tidyAllCanvasArtboards` without discarding custom Artboards, canvas-only notes, strokes, or viewport zoom/pan (supports `Undo`).
   - Updated `advancePastOverlappingCards` and `tidyAllCanvasArtboards` to consider full estimated Artboard height so ungrouped lower canvas cards are skipped cleanly.
 
 ### Fixed
+
 - **Chronological Canvas Artboards, Return/Restore Sorting & Cross-Course Group IDs (`client/src/lib/course-canvas.ts`, `client/src/components/canvas/course-canvas-page.tsx`, `server/routes/canvas.js`):**
   - Scoped auto-created Video Artboard IDs per course (`vgroup-${courseId}-${lessonIdx}` via `getVideoArtboardId` and `findVideoArtboardGroup`) and added automatic legacy `vgroup-<n>` remapping in both `reconcileCanvasWithNotes` and `writeCanvasPayloadToDb` (`routes/canvas.js`) to prevent SQLite `canvas_groups.id` primary-key collisions and silent cross-course overwrites.
   - Updated `createVideoArtboardGroup` (`shiftGroupsHorizontally` + `advancePastOverlappingCards`) so new earlier-lesson Artboards insert at their chronological `lessonIdx` column left-to-right (shifting later columns and avoiding detached cards), and updated `tidyAllCanvasArtboards` to advance past ungrouped left-column cards.
   - Added shared `attachCardToOriginVideoGroup`, `returnCardToOriginGroup`, and `restoreNoteCardToCanvas` so returning a detached card or restoring an off-canvas note into an `'auto'` Artboard re-runs `reflowAutoVideoGroup` + `shiftGroupsBelowColumn` in timestamp order rather than appending out of order at the bottom.
   - Added untouched legacy v1 pile recovery inside `reconcileCanvasWithNotes` (`>= 2` left-column `cnode_*` cards missing their lesson Artboard) so legacy courses automatically seat into sorted lesson Artboards.
 - **MographPlus & Domestika Canvas v2 Vault Repair (`%APPDATA%/TutIn/tutin.db`, `.tutin/canvas.json`):**
-  - Repaired *MographPlus - The Ultimate Introduction to Arnold 6 For Cinema 4D* (`11` chronological Artboards `M1L2`–`M2L8`, all `30` cards seated with `0` detached and `19` `auto-chrono` edges) and *Design Your Own Creative Process* (preserved the user's custom Artboard, `New course note`, and `2` manually positioned cards while seating `29` untouched left-column `cnode_*` cards into `5` sorted Video Artboards `M1L3`–`M1L7`, `24` edges), with pre-repair SQLite snapshot at `tutin.db.pre_canvas_order_bak`.
+  - Repaired _MographPlus - The Ultimate Introduction to Arnold 6 For Cinema 4D_ (`11` chronological Artboards `M1L2`–`M2L8`, all `30` cards seated with `0` detached and `19` `auto-chrono` edges) and _Design Your Own Creative Process_ (preserved the user's custom Artboard, `New course note`, and `2` manually positioned cards while seating `29` untouched left-column `cnode_*` cards into `5` sorted Video Artboards `M1L3`–`M1L7`, `24` edges), with pre-repair SQLite snapshot at `tutin.db.pre_canvas_order_bak`.
 
 ### Fixed
+
 - **Canvas Pan Gesture `origPanX` Null Crash (`client/src/components/canvas/course-canvas-page.tsx`):**
   - Captured `panGestureRef.current`'s `origPanX`/`origPanY` and computed `nextPanX`/`nextPanY` synchronously before invoking `setCanvasState((prev) => ...)` in `handleStagePointerMove`, preventing `TypeError: Cannot read properties of null (reading 'origPanX')` when React executes the batched state updater after `pointerup` clears `panGestureRef.current = null`.
 
 ### Changed
+
 - **Player Notes Empty State (`client/src/components/player/course-player.tsx`):**
   - Removed the redundant `Add note` button beneath `"No notes yet."` in `NotesTab` (the top toolbar already exposes `Add note · {time}`).
 
 ### Fixed
+
 - **Note Image Serving, Card Encoding & Artboard Bounds Containment (`server/routes/notes.js`, `client/src/lib/course-canvas.ts`, `client/src/components/canvas/`):**
   - Passed `{ dotfiles: 'allow' }` in `res.sendFile` inside `GET /api/notes/media/:courseId/:filename` (`notes.js`) so Express no longer returns `404` when serving screenshots inside dot-prefixed `.tutin/notes/screenshots/` directories.
   - Fixed UTF-8 mojibake (`Â·` and `â€¦`) across `canvas-card.tsx` (`·` separator and `Loading image…` / `Caption…` / `Type text…` / `Write note…` strings).
   - Fixed real Artboard containment gaps (`fitArtboardsToChildren`, `applyCardHeightUpdate`, and `ResizeObserver` on `CanvasCardView`) so Artboards automatically expand (left/top header clearance/right/bottom) on hydration, drop, inline card edit, card resize, and async screenshot image load; updated `findNextColumnX` so auto-created Artboards never spawn behind existing detached cards; and enabled 1-click `Return` on detached cards even when their lesson Artboard hasn't been created yet (`createVideoArtboardGroup`).
 
 ### Changed
+
 - **Module-Scoped `M{m}L{l}` Canvas Lesson Labels (`client/src/lib/course-canvas.ts`, `canvas-card.tsx`, `canvas-artboard.tsx`, `canvas-notes-drawer.tsx`, `course-canvas-page.tsx`):**
   - Added `formatCanvasLessonCode` and `formatCanvasArtboardTitle` to replace flat `L{n}` labels with module-aware `M{modIdx + 1}L{lessonInModule + 1}` identifiers across Video Note chips, Lightbox captions, Notes Drawer sections, and auto-generated Artboard titles (preserving manual Artboard renames and showing module titles on hover tooltips).
 
 ### Fixed
+
 - **Legacy Note & Screenshot Rendering on Canvas v2 (`server/routes/notes.js`, `server/routes/canvas.js`, `client/src/lib/course-notes.ts`, `client/src/lib/course-canvas.ts`):**
   - Added `formatNoteRow` in `notes.js` and `snake_case`/`camelCase` fallback mapping + `appendMissingImagesToHtml` in `mapApiNoteRow` (`course-notes.ts`) so notes returned from SQLite always resolve to their true `videoId` / `lessonIdx` instead of defaulting to `L1` (`lessonIdx = 0`), and standalone `images[]` entries render even when absent from HTML `content`.
   - Updated `readCanvasStateFromDb` (`canvas.js`) and `reconcileCanvasWithNotes` (`course-canvas.ts`) so video-linked legacy v1 cards never remain stuck in `'canvas-only'` state (`'auto'`, `'reassigned'`, or `'detached'` with `isCanvasOnly: false`).
   - Upgraded `estimateVideoNoteCardHeight` (`172px/image`, `[128, 2200]` px) to account for inline `<img>` tags, block breaks, and wrapped text lines, triggering `autoGroupsToReflow` whenever card heights expand on hydration so multi-screenshot notes never overlap.
 
 ### Changed
+
 - **Upgraded Existing Course Notes, Extracted Screenshots & Repaired Canvas v2 Vaults (`%APPDATA%/TutIn/tutin.db`, `D:\Master Classes\*\.tutin\`):**
   - Extracted `201` unique inline base64 screenshots (`12.74 MB`) across all `235` notes into `<courseFolder>/.tutin/notes/screenshots/shot_*.{png,jpg,webp,gif}` (served via `/api/notes/media/:courseId/:filename`) and AppData fallback for deleted courses, compacting `tutin.db` from `48.46 MB` to `10.66 MB` (`0` remaining inline `data:image/` strings; backup saved at `tutin.db.pre_note_upgrade_bak`).
   - Fixed `Cinema 4D Basecamp`'s stale `(incompleted)` `folder_path` to `D:\Master Classes\School of Motion - Cinema 4D Basecamp` and synced all `10` active local course `.tutin/notes/notes.json` vaults.
   - Repaired `MographPlus` (`18` preserved `cnode_*` cards at custom `(x, y)` coords, removed bogus `vgroup-0` + `12` misplaced `vcard-*` + `11` `auto-chrono` edges) and `Domestika` (preserved custom group + all `33` cards with corrected `originLessonIdx`, `membershipState`, and heights) and synced both `.tutin/canvas.json` files.
 
 ### Fixed
+
 - **Home Library `In Progress` & `Completed` Filter Logic (`client/src/components/layout/app-shell.tsx`, `client/src/lib/courses.ts`):**
   - Fixed `In Progress` (`HomeLibrary`) so `0%` not-started courses no longer appear under `In Progress`, matching only active incomplete courses (`!isCompleted && (course.completionPercentage > 0 || course.completedVideos > 0)`).
   - Checked `Completed` strictly against `course.completionPercentage >= 100` (in both `HomeLibrary` filtering and `CourseCard`) and prevented `mapApiCourse` from rounding `< 100%` (e.g., `99.9%`) courses up to `100%`.
 
 ### Changed
+
 - **Unified Desaturated Emerald (`chart-4`) & Player Playlist `Manage` Placement (`app-shell.tsx`, `analytics-dashboard.tsx`, `course-player.tsx`, `add-course-modal.tsx`, `settings-modal.tsx`, `sync-preview-modal.tsx`):**
   - Replaced all saturated Tailwind `emerald-*` utilities (activity heatmap tiles, watch-time badge, `100%` course/module progress text, vault callouts, sync indicators, and feedback icon) with `--chart-4` (`text-chart-4`, `bg-chart-4/*`) to match completed lesson checkmarks across light and dark themes.
   - Moved the `/manage/$courseId` `Manage` link from the `CoursePlayer` top header into `PlaylistTab`'s header row in place of the removed `Manage lessons` batch toggle (`Mark done` / `Reset`).
 
 ### Removed
+
 - **Roadmap Header `+ New` Button (`client/src/components/pages/roadmap-page.tsx`):**
   - Removed the redundant `+ New` button from the top-right roadmap toolbar; new roadmaps continue to be created via `+ New roadmap` inside the title chevron dropdown menu.
 
 ### Changed
+
 - **Sorter Labels, Statistics Rename & Roadmap Wheel Zoom (`app-shell.tsx`, `course-player.tsx`, `analytics-dashboard.tsx`, `welcome-guide-modal.tsx`, `roadmap-page.tsx`):**
   - Removed the `"Sort: "` prefix across `CourseSortDropdown` and player note order tooltips (`Oldest first` / `Latest first`) so only the active sort mode is shown.
   - Renamed `Analytics` nav label, page heading, and Welcome Guide copy to `Statistics` while keeping `/analytics` routing intact, and changed `Learning focus` subtitle from `"From course tags"` to `"Based on tags"`.
   - Updated `RoadmapPage` to zoom toward the cursor (`0.35x`–`2.0x`) on plain mouse-wheel scroll over the canvas via a `{ passive: false }` wheel listener (no `Ctrl`/`Cmd` modifier required).
 
 ### Fixed
+
 - **Statistics `Learning focus` Overflow (`client/src/components/pages/analytics-dashboard.tsx`):**
   - Added `min-w-0` to `Card` and `min-w-0 w-full sm:w-auto sm:flex-1` to the legend `<ul>` (plus `shrink-0` on `{u.pct}%`) so long tag titles and course summaries truncate cleanly with `...` instead of overflowing or stretching the grid card.
 
 ### Changed
+
 - **Instructor Detail Sorter & Shared Sorting Helper (`client/src/lib/courses.ts`, `app-shell.tsx`, `instructors-page.tsx`):**
   - Extracted `COURSE_SORT_OPTIONS` and `sortCourses()` into `courses.ts` and shared `CourseSortDropdown` from `app-shell.tsx`.
   - Replaced the redundant `N courses` count on the Instructor Detail `Courses` row (already shown in the profile header summary) with `CourseSortDropdown`.
@@ -408,6 +457,7 @@ All notable changes to **TutIn** are documented in this file.
   - Replaced template `/favicon.ico` in `index.html` with the classic TutIn geometric `"T"` squircle icon (`/tutin-icon.svg`), while preserving `DotLogo` in the left navigation `IconDock`.
 
 ### Removed
+
 - **Instructor Avatar Floating `X` Badge (`instructors-page.tsx`, `instructor-avatar.tsx`):**
   - Removed the floating corner `X` button over the circular avatar on Instructor Detail pages (along with unused `deleteInstructorAvatar` / `hasCustomAvatar` / `handleRemoveAvatar` code), keeping hover-to-replace via the `Camera` overlay.
 - **Thumbnail Link Badge, Visual `Ctrl+K` Search Hint & Old Favicon (`app-shell.tsx`, `favicon.ico`):**
@@ -417,17 +467,20 @@ All notable changes to **TutIn** are documented in this file.
   - Preserved the exact saved `2f65126` configuration inside `DEFAULT_GENERATOR_SETTINGS` (`hue: 150`, `drift: 25`, `density: 36`, `variance: 50`, `contrast: 60`, `spark: 20`, `bands: 3`, `pattern: "auto"`, `lockHue: false`, `avatarContrastMode: "manual"`, `avatarFontWeight: "500"`, `avatarFontFamily: "sans"`, `avatarFontSize: 8`, `avatarBgTone: 3`, `avatarFgTone: 1`) while removing runtime customization hooks/listeners (`useThumbnailSettings`, `tutin_thumbnail_settings_v3`, `tutin:thumbnail_settings_changed`, `thumbnailGeneratorSettings` server sync, `SETTINGS_DEFS`, `PATTERN_NAMES`, preview-only props on `CourseThumbnail` and `InstructorAvatar`, and unused contrast mode branches).
 
 ### Changed
+
 - **Restored `2f65126` Admin Artwork Engine & Default Configuration (`client/src/lib/thumbnail-generator.ts`, `app-settings.ts`, `course-thumbnail.tsx`, `instructor-avatar.tsx`, `admin-dashboard.tsx`):**
   - Restored `DEFAULT_GENERATOR_SETTINGS` (`hue: 150`, `drift: 25`, `density: 36`, `variance: 50`, `contrast: 60`, `spark: 20`, `bands: 3`, `pattern: "auto"`, `lockHue: false`, `avatarContrastMode: "manual"`, `avatarFontWeight: "500"`, `avatarFontFamily: "sans"`, `avatarFontSize: 8`, `avatarBgTone: 3`, `avatarFgTone: 1`), the `320×180` 5-tone palette generator (`computePalette` / `generateThumbnailSvg`), `getAvatarColors` / `getInstructorPalette`, and the Manual **Tone 1–5** background/foreground swatch pickers in `AdminDashboard` while keeping SQLite `/api/settings` persistence and live `useCoursesList()` previews without sample cover fixtures.
   - Updated `sanitizeThumbnailSettings` and `hydrateAppSettingsFromServer` to discard stale `avatarSaturation`-without-`avatarBgTone` payloads from the intermediate build so restored defaults apply cleanly.
 
 ### Fixed
+
 - **Vite Dev Server IPv4 Loopback Binding (`client/vite.config.ts`):**
   - Added `server.host: "127.0.0.1"` on port `5173` so both `http://127.0.0.1:5173/` and `http://localhost:5173/` bind and resolve reliably on Windows (previously Vite resolved `localhost` to IPv6 `::1` only, leaving `127.0.0.1:5173` unreachable).
 
 ## [6.0.0] - 2026-11-13
 
 ### Added
+
 - **Unified Express + SQLite Backend (`server/`):**
   - Migrated the non-AI Express 5 + `sql.js` server into `new ui/server/` on default port `9474` (`findAvailablePort` on `127.0.0.1`), reading `%APPDATA%/TutIn/tutin.db` (`TUTIN_DATA_DIR` overrideable).
   - Exposed REST routes (`/api/courses`, `/api/modules`, `/api/videos`, `/api/notes`, `/api/analytics`, `/api/instructors`, `/api/roadmaps`, `/api/settings`, `/api/transcripts`, `/api/summaries`, `/api/search`, `/api/data`, `/api/fs`, `/api/youtube`, `/api/canvas`), range-requested video streaming (`/video/*filePath`), `courseScanner.js`, `pathRepair.js`, and MP4/TS duration parsing (`mp4Parser.js`, `tsParser.js`, `ffmpeg.js`).
@@ -451,17 +504,19 @@ All notable changes to **TutIn** are documented in this file.
   - Added 4-step `WelcomeGuideModal` synced via `/api/settings` (`welcomeGuideSeen`), 7-tab `SettingsModal` (`General`, `Shortcuts`, greyed-out `AI`/`Voice`, `Data` export/import/reset via `/api/data/*` & `/api/notes/stats`, `Feedback`, `About`), and `/admin` algorithmic SVG artwork & avatar contrast playground persisted in SQLite `settings`.
 
 ### Changed
+
 - **UI & Architecture Modernization (`client/`):**
   - Rebuilt the interface on React 19, Vite 8, TanStack Router SPA routing, Tailwind CSS v4 OKLCH tokens, tonal borderless depth separation, edge-to-edge `<main>` shell, restrained emerald completion semantics (`CourseCard` & `PlaylistTab`), and copy-economy UX.
   - Upgraded version identifiers across `package.json`, `server/package.json`, `client/package.json`, `/api/health`, server banner, `User-Agent`, Settings `About`, and docs to **v6 (`6.0.0`)**.
   - Wired `AddCourseModal`, `EditCourseModal`, `SyncPreviewModal`, `RoadmapPage`, and `InstructorsPage` directly to SQLite `/api/*` endpoints and native `/api/fs/*` OS pickers.
 
 ### Removed
+
 - **Legacy SSR/Prototype Clutter & Old AI/Dubbing Pipelines:**
   - Excluded legacy Whisper STT, NLLB translation, neural punctuation models, OpenRouter summarization workers, and Python/CUDA XTTS voice dubbing routes until rebuilt from scratch; greyed out `AI` and `Voice` Settings tabs and curriculum AI/dub buttons with zero requests to removed endpoints.
   - Removed sample placeholder cover images (`SAMPLE_COVERS`, `coverMode`), legacy Settings Data Maintenance controls (superseded by `SyncPreviewModal`), Lovable/SSR boilerplate, and floating custom mini-player code in favor of native Browser PiP.
 
 ### Fixed
+
 - **Type Safety, Sync Loops & Interaction Polish:**
   - Resolved `exactOptionalPropertyTypes` spreads in `api.ts` and `file-system.ts`, fixed `ThumbnailGenerator` / `InstructorAvatar` / `CourseThumbnail` helper signatures and SVG `<viewBox="0 0 400 225">` wrapping, fixed `subscribeCourseCurriculumChanged` callbacks and `insertImageCard` dependencies in `course-canvas-page.tsx`, fixed `mpegts.LoggingControl.applyConfig` invocation, and fixed encoding glitches in `roadmap-page.tsx`.
-
