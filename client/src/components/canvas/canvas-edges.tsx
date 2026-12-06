@@ -169,7 +169,9 @@ export const CanvasEdgesLayer = memo(
       return `M ${fromPoint.x} ${fromPoint.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${toPoint.x} ${toPoint.y}`;
     }, [connectingFrom, connectingSnapTarget, cardById]);
 
+    const liveZoomRef = useRef(zoom);
     const applyZoomToSvg = useCallback((nextZoom: number) => {
+      liveZoomRef.current = nextZoom;
       const svg = svgRef.current;
       if (!svg) return;
 
@@ -240,10 +242,11 @@ export const CanvasEdgesLayer = memo(
       applyZoomToSvg(zoom);
     }, [applyZoomToSvg, zoom, selectedEdgeId]);
 
-    const edgeScale = computeCanvasEdgeScale(zoom);
-    const hitStrokeWidth = computeEdgeHitStrokeWidth(zoom, 16);
-    const autoOpacity = computeCanvasEdgeOpacity(zoom, true, false);
-    const manualOpacity = computeCanvasEdgeOpacity(zoom, false, false);
+    const effectiveZoom = liveZoomRef.current;
+    const edgeScale = computeCanvasEdgeScale(effectiveZoom);
+    const hitStrokeWidth = computeEdgeHitStrokeWidth(effectiveZoom, 16);
+    const autoOpacity = computeCanvasEdgeOpacity(effectiveZoom, true, false);
+    const manualOpacity = computeCanvasEdgeOpacity(effectiveZoom, false, false);
     const deleteBadgeScale = Math.min(3.5, edgeScale);
     const autoMarkerSize = 8 * edgeScale;
     const manualMarkerSize = 9 * edgeScale;
@@ -381,6 +384,10 @@ export const CanvasEdgesLayer = memo(
                     className={
                       interactive ? "pointer-events-auto cursor-pointer" : "pointer-events-none"
                     }
+                    onPointerDown={(e) => {
+                      if (!interactive || e.button === 1) return;
+                      e.stopPropagation();
+                    }}
                     onClick={(e) => {
                       if (!interactive) return;
                       e.stopPropagation();
@@ -433,6 +440,10 @@ export const CanvasEdgesLayer = memo(
                   ref={deleteBadgeGroupRef}
                   className="pointer-events-auto cursor-pointer"
                   transform={`translate(${midX}, ${midY}) scale(${deleteBadgeScale})`}
+                  onPointerDown={(e) => {
+                    if (e.button === 1) return;
+                    e.stopPropagation();
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     onDeleteEdge(edge.id);

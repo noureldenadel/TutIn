@@ -700,6 +700,44 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     setRedoStack([]);
   }, []);
 
+  const editHeightGrewCardIdRef = useRef<string | null>(null);
+
+  const commitCanvasState = useCallback(
+    (updater: (prev: CourseCanvasState) => CourseCanvasState): CourseCanvasState => {
+      const prev = stateRef.current;
+      const next = updater(prev);
+      if (next !== prev) {
+        stateRef.current = next;
+        setCanvasState(next);
+      }
+      return next;
+    },
+    [],
+  );
+
+  const selectTool = useCallback((nextTool: CanvasToolMode) => {
+    setConnectingFrom(null);
+    setTool(nextTool);
+  }, []);
+
+  const pruneSelectionToState = useCallback((next: CourseCanvasState) => {
+    const validCardIds = new Set(next.cards.map((c) => c.id));
+    const validGroupIds = new Set(next.groups.map((g) => g.id));
+    const prunedCards = new Set(
+      Array.from(selectedCardIdsRef.current).filter((id) => validCardIds.has(id)),
+    );
+    const prunedGroups = new Set(
+      Array.from(selectedGroupIdsRef.current).filter((id) => validGroupIds.has(id)),
+    );
+    selectedCardIdsRef.current = prunedCards;
+    setSelectedCardIds(prunedCards);
+    selectedGroupIdsRef.current = prunedGroups;
+    setSelectedGroupIds(prunedGroups);
+    if (selectedEdgeIdRef.current && !next.edges.some((e) => e.id === selectedEdgeIdRef.current)) {
+      setSelectedEdgeId(null);
+    }
+  }, []);
+
   const applyWithUndo = useCallback(
     (updater: (prev: CourseCanvasState) => CourseCanvasState) => {
       const prev = stateRef.current;
@@ -725,9 +763,11 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     setUndoStack(nextUndo);
     setRedoStack(nextRedo);
     syncRevertedVideoNoteContents(currentSnap.cards, snap.cards);
-    stateRef.current = { ...stateRef.current, ...snap };
-    setCanvasState((curr) => ({ ...curr, ...snap }));
-  }, [resetEditSession, syncRevertedVideoNoteContents]);
+    const nextState = { ...stateRef.current, ...snap };
+    stateRef.current = nextState;
+    setCanvasState(nextState);
+    pruneSelectionToState(nextState);
+  }, [pruneSelectionToState, resetEditSession, syncRevertedVideoNoteContents]);
 
   const handleRedo = useCallback(() => {
     resetEditSession();
@@ -742,9 +782,11 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     setUndoStack(nextUndo);
     setRedoStack(nextRedo);
     syncRevertedVideoNoteContents(currentSnap.cards, snap.cards);
-    stateRef.current = { ...stateRef.current, ...snap };
-    setCanvasState((curr) => ({ ...curr, ...snap }));
-  }, [resetEditSession, syncRevertedVideoNoteContents]);
+    const nextState = { ...stateRef.current, ...snap };
+    stateRef.current = nextState;
+    setCanvasState(nextState);
+    pruneSelectionToState(nextState);
+  }, [pruneSelectionToState, resetEditSession, syncRevertedVideoNoteContents]);
 
   const screenToWorld = camera.screenToWorld;
 
@@ -825,7 +867,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       if (updateLayout) {
         if (!contentChanged) return;
         const estimatedHeight = estimateVideoNoteCardHeight(html, 0, card.width, card.type);
-        setCanvasState((prev) =>
+        commitCanvasState((prev) =>
           applyCardHeightUpdate(
             prev,
             cardId,
@@ -836,7 +878,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         );
       } else if (contentChanged) {
         const now = Date.now();
-        setCanvasState((prev) => ({
+        commitCanvasState((prev) => ({
           ...prev,
           cards: prev.cards.map((c) =>
             c.id === cardId ? { ...c, htmlContent: html, updatedAt: now } : c,
@@ -853,7 +895,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         setNotes(nextNotes);
       }
     },
-    [courseId, pushHistorySnapshot],
+    [commitCanvasState, courseId, pushHistorySnapshot],
   );
 
   const commitPendingEdit = useCallback(() => {
@@ -865,6 +907,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     if (!activeId) return;
 
     const pending = editingDraftRef.current;
+    const grewDuringEdit = editHeightGrewCardIdRef.current === activeId;
+    editHeightGrewCardIdRef.current = null;
     editingCardIdRef.current = null;
     editingDraftRef.current = null;
 
@@ -873,10 +917,25 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       // so avoid inflating tidy/text cards back up to `estimateVideoNoteCardHeight` floors on blur.
       persistCardDraft(activeId, pending.html, { updateLayout: false });
     }
+    if (grewDuringEdit) {
+      commitCanvasState((prev) => {
+        const card = prev.cards.find((c) => c.id === activeId);
+        if (!card) return prev;
+        return applyCardHeightUpdate(
+          prev,
+          activeId,
+          card.height,
+          undefined,
+          layoutOptionsRef.current.cardLayout,
+          false,
+          true,
+        );
+      });
+    }
     editSessionRef.current = null;
     setEditingCardId(null);
     window.getSelection()?.removeAllRanges();
-  }, [persistCardDraft]);
+  }, [commitCanvasState, persistCardDraft]);
 
   const startEditingCard = useCallback(
     (cardId: string) => {
@@ -906,6 +965,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
   const handleDraftChange = useCallback(
     (cardId: string, html: string) => {
+      // Ignore unmount cleanup callbacks firing after `commitPendingEdit` already closed this edit session.
+      if (cardId !== editingCardIdRef.current) return;
       editingDraftRef.current = { cardId, html };
       if (draftSaveTimerRef.current !== null) {
         window.clearTimeout(draftSaveTimerRef.current);
@@ -922,6 +983,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   useEffect(() => {
     if (!editingCardId) return;
     const onWindowPointerDown = (e: PointerEvent) => {
+      // Allow middle-button pan / Alt+Middle zoom without exiting card edit mode.
+      if (e.button === 1) return;
       if (!(e.target instanceof Element)) return;
       if (e.target.closest('[data-canvas-context-menu="true"]')) return;
       const cardEl = e.target.closest("[data-canvas-card-id]");
@@ -1370,22 +1433,17 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       }
 
       if (hiddenVideoNoteIds.length > 0) {
-        const firstNoteId = hiddenVideoNoteIds[0]!;
         toast("Removed from canvas (kept in lesson notes)", {
           action: {
             label: "Undo",
             onClick: () => {
-              if (hiddenVideoNoteIds.length === 1) {
-                restoreNoteToCanvas(firstNoteId);
-              } else {
-                handleUndo();
-              }
+              handleUndo();
             },
           },
         });
       }
     },
-    [applyWithUndo, handleUndo, resetEditSession, restoreNoteToCanvas],
+    [applyWithUndo, handleUndo, resetEditSession],
   );
 
   const deleteCardsByIds = useCallback(
@@ -1452,8 +1510,9 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     (targetCardId: string, ev: React.PointerEvent, explicitSide?: CanvasSide) => {
       const wp = screenToWorld(ev.clientX, ev.clientY);
       const targetCard = stateRef.current.cards.find((c) => c.id === targetCardId);
+      const activeConnect = connectingFromRef.current;
 
-      if (!connectingFrom) {
+      if (!activeConnect) {
         const resolvedFromSide =
           explicitSide ?? (targetCard ? resolveNearestSideOnRect(targetCard, wp) : undefined);
         setConnectingFrom({
@@ -1465,34 +1524,30 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         return;
       }
 
-      if (connectingFrom.cardId === targetCardId) {
+      if (activeConnect.cardId === targetCardId) {
         setConnectingFrom(null);
         return;
       }
 
-      const fromCard = stateRef.current.cards.find((c) => c.id === connectingFrom.cardId);
+      const fromCard = stateRef.current.cards.find((c) => c.id === activeConnect.cardId);
       const resolvedToSide =
         explicitSide ??
         (fromCard && targetCard
-          ? resolveTargetConnectionSide(fromCard, connectingFrom.fromSide, targetCard, wp)
+          ? resolveTargetConnectionSide(fromCard, activeConnect.fromSide, targetCard, wp)
           : undefined);
 
-      finishConnection(
-        connectingFrom.cardId,
-        targetCardId,
-        connectingFrom.fromSide,
-        resolvedToSide,
-      );
+      finishConnection(activeConnect.cardId, targetCardId, activeConnect.fromSide, resolvedToSide);
       setConnectingFrom(null);
       setTool("select");
     },
-    [connectingFrom, finishConnection, screenToWorld],
+    [finishConnection, screenToWorld],
   );
 
-  // Global keyboard shortcuts with editable element protection
+  // Global keyboard shortcuts with editable element & dialog protection
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
         if (contextMenuRef.current) {
           setContextMenu(null);
           return;
@@ -1509,14 +1564,22 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           commitPendingEdit();
           return;
         }
+        selectedCardIdsRef.current = new Set();
+        selectedGroupIdsRef.current = new Set();
         setSelectedCardIds(new Set());
         setSelectedGroupIds(new Set());
         setSelectedEdgeId(null);
-        setTool("select");
+        selectTool("select");
         return;
       }
 
-      if (isEditableElement(e.target)) return;
+      if (
+        editingCardIdRef.current ||
+        isEditableElement(e.target) ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
 
       const curSelectedCards = selectedCardIdsRef.current;
       const curSelectedGroups = selectedGroupIdsRef.current;
@@ -1579,28 +1642,28 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
       switch (e.key.toLowerCase()) {
         case "v":
-          setTool("select");
+          selectTool("select");
           break;
         case "h":
-          setTool("pan");
+          selectTool("pan");
           break;
         case "n":
-          setTool("note");
+          selectTool("note");
           break;
         case "t":
-          setTool("text");
+          selectTool("text");
           break;
         case "a":
-          setTool("connect");
+          selectTool("connect");
           break;
         case "p":
-          setTool("pen");
+          selectTool("pen");
           break;
         case "m":
-          setTool("highlighter");
+          selectTool("highlighter");
           break;
         case "e":
-          setTool("eraser");
+          selectTool("eraser");
           break;
         case "i":
           fileInputRef.current?.click();
@@ -1623,6 +1686,21 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     };
 
     const onBlur = () => {
+      if (eraseSweepRef.current?.erasedAny) {
+        pushHistorySnapshot(eraseSweepRef.current.snapshotBefore);
+      }
+      if (dragSelectionRef.current?.moved) {
+        const gesture = dragSelectionRef.current;
+        pushHistorySnapshot(gesture.snapshotBefore);
+        if (gesture.groupOrigPositions.size === 0 && gesture.cardOrigPositions.size > 0) {
+          const movedIds = new Set(gesture.cardOrigPositions.keys());
+          commitCanvasState((prev) => applyCardDropMembership(prev, movedIds));
+        }
+      }
+      if (resizeGestureRef.current?.changed) {
+        pushHistorySnapshot(resizeGestureRef.current.snapshotBefore);
+      }
+
       setSpacePressed(false);
       altUsedInGestureRef.current = false;
       zoomDragRef.current = null;
@@ -1652,23 +1730,28 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   }, [
     applyWithUndo,
     camera,
+    commitCanvasState,
     commitPendingEdit,
     deleteSelectionByIds,
     fitToView,
     handleRedo,
     handleUndo,
     insertCustomArtboard,
+    pushHistorySnapshot,
+    selectTool,
     startEditingCard,
   ]);
 
   // Canvas item copy & paste (cards, artboards, enclosed strokes & manual edges) + image paste
   useEffect(() => {
     const onCopy = (e: ClipboardEvent) => {
+      const sel = window.getSelection();
       if (
         isEditableElement(e.target) ||
         editingCardIdRef.current ||
         lightboxImage ||
-        document.querySelector('[role="dialog"]')
+        document.querySelector('[role="dialog"]') ||
+        (sel && !sel.isCollapsed && sel.toString().trim().length > 0)
       ) {
         return;
       }
@@ -1852,11 +1935,10 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.target instanceof Element && e.target.closest('[data-canvas-ui="true"]')) return;
-    commitPendingEdit();
 
     const liveViewport = camera.getViewport();
 
-    // Alt + Middle button (scroll-wheel drag) -> scrub-zoom around press anchor
+    // Alt + Middle button (scroll-wheel drag) -> scrub-zoom without disrupting active note edit
     if (e.altKey && e.button === 1) {
       e.preventDefault();
       altUsedInGestureRef.current = true;
@@ -1871,8 +1953,25 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       return;
     }
 
-    // Middle button or Space or Pan tool -> pan canvas
-    if (e.button === 1 || spacePressed || tool === "pan") {
+    // Middle button -> pan canvas without disrupting active note edit
+    if (e.button === 1) {
+      e.preventDefault();
+      setIsPanning(true);
+      camera.setActiveGesture(true);
+      panGestureRef.current = {
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanX: liveViewport.x,
+        origPanY: liveViewport.y,
+      };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    commitPendingEdit();
+
+    // Space or Pan tool -> pan canvas
+    if (spacePressed || tool === "pan") {
       e.preventDefault();
       setIsPanning(true);
       camera.setActiveGesture(true);
@@ -2007,21 +2106,21 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           ? nativeEv.getCoalescedEvents()
           : [nativeEv];
       const radiusWorld = 12 / camera.getViewport().zoom;
-      setCanvasState((prev) => {
-        let next = prev.strokes;
-        let changed = false;
-        for (const ev of events.length > 0 ? events : [nativeEv]) {
-          const wp = screenToWorld(ev.clientX, ev.clientY);
-          const filtered = next.filter((s) => !hitTestStroke(s, wp.x, wp.y, radiusWorld));
-          if (filtered.length !== next.length) {
-            next = filtered;
-            changed = true;
-          }
+      const prev = stateRef.current;
+      let next = prev.strokes;
+      let changed = false;
+      for (const ev of events.length > 0 ? events : [nativeEv]) {
+        const wp = screenToWorld(ev.clientX, ev.clientY);
+        const filtered = next.filter((s) => !hitTestStroke(s, wp.x, wp.y, radiusWorld));
+        if (filtered.length !== next.length) {
+          next = filtered;
+          changed = true;
         }
-        if (!changed) return prev;
-        if (eraseSweepRef.current) eraseSweepRef.current.erasedAny = true;
-        return { ...prev, strokes: next };
-      });
+      }
+      if (changed) {
+        eraseSweepRef.current.erasedAny = true;
+        commitCanvasState((curr) => ({ ...curr, strokes: next }));
+      }
       return;
     }
 
@@ -2096,47 +2195,51 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       const rdy = Math.round(dy);
 
       let nextDropGroupId: string | null = null;
-      setCanvasState((prev) => {
-        const updatedGroups =
-          g.groupOrigPositions.size > 0
-            ? prev.groups.map((gr) => {
-                const orig = g.groupOrigPositions.get(gr.id);
-                return orig ? { ...gr, x: orig.x + rdx, y: orig.y + rdy } : gr;
-              })
-            : prev.groups;
-        const updatedCards =
-          g.cardOrigPositions.size > 0
-            ? prev.cards.map((c) => {
-                const orig = g.cardOrigPositions.get(c.id);
-                if (!orig) return c;
-                const updated = { ...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
-                if (
-                  g.originKind === "card" &&
-                  c.id === g.primaryId &&
-                  g.groupOrigPositions.size === 0
-                ) {
-                  const target = resolveCardGroupAtDrop(updated, prev.groups);
-                  nextDropGroupId = target?.id ?? null;
-                }
-                return updated;
-              })
-            : prev.cards;
-        const updatedStrokes =
-          g.strokeOrigPoints.size > 0
-            ? prev.strokes.map((s) => {
-                const origPts = g.strokeOrigPoints.get(s.id);
-                return origPts
-                  ? {
-                      ...s,
-                      points: origPts.map(
-                        ([px, py, pr]) => [px + rdx, py + rdy, pr] as [number, number, number],
-                      ),
-                    }
-                  : s;
-              })
-            : prev.strokes;
-        return { ...prev, groups: updatedGroups, cards: updatedCards, strokes: updatedStrokes };
-      });
+      const prev = stateRef.current;
+      const updatedGroups =
+        g.groupOrigPositions.size > 0
+          ? prev.groups.map((gr) => {
+              const orig = g.groupOrigPositions.get(gr.id);
+              return orig ? { ...gr, x: orig.x + rdx, y: orig.y + rdy } : gr;
+            })
+          : prev.groups;
+      const updatedCards =
+        g.cardOrigPositions.size > 0
+          ? prev.cards.map((c) => {
+              const orig = g.cardOrigPositions.get(c.id);
+              if (!orig) return c;
+              const updated = { ...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) };
+              if (
+                g.originKind === "card" &&
+                c.id === g.primaryId &&
+                g.groupOrigPositions.size === 0
+              ) {
+                const target = resolveCardGroupAtDrop(updated, prev.groups);
+                nextDropGroupId = target?.id ?? null;
+              }
+              return updated;
+            })
+          : prev.cards;
+      const updatedStrokes =
+        g.strokeOrigPoints.size > 0
+          ? prev.strokes.map((s) => {
+              const origPts = g.strokeOrigPoints.get(s.id);
+              return origPts
+                ? {
+                    ...s,
+                    points: origPts.map(
+                      ([px, py, pr]) => [px + rdx, py + rdy, pr] as [number, number, number],
+                    ),
+                  }
+                : s;
+            })
+          : prev.strokes;
+      commitCanvasState((curr) => ({
+        ...curr,
+        groups: updatedGroups,
+        cards: updatedCards,
+        strokes: updatedStrokes,
+      }));
       if (g.originKind === "card" && g.groupOrigPositions.size === 0) {
         setDropTargetGroupId(nextDropGroupId);
       }
@@ -2148,7 +2251,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       const wp = screenToWorld(e.clientX, e.clientY);
       const dw = wp.x - r.startWorldX;
       const dh = wp.y - r.startWorldY;
-      if (Math.hypot(dw, dh) > 2) {
+      if (Math.hypot(dw, dh) * camera.getViewport().zoom > 2) {
         r.changed = true;
         if (!r.captured) {
           r.captured = true;
@@ -2163,7 +2266,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       if (!r.changed) return;
 
       if (r.kind === "card") {
-        setCanvasState((prev) => {
+        commitCanvasState((prev) => {
           const targetCard = prev.cards.find((c) => c.id === r.id);
           if (!targetCard) return prev;
           const minW = getCardMinWidth(targetCard.type);
@@ -2184,7 +2287,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       } else {
         const nextW = Math.max(CANVAS_ARTBOARD_MIN_WIDTH, Math.round(r.origW + dw));
         const nextH = Math.max(CANVAS_ARTBOARD_MIN_HEIGHT, Math.round(r.origH + dh));
-        setCanvasState((prev) => ({
+        commitCanvasState((prev) => ({
           ...prev,
           groups: prev.groups.map((gr) =>
             gr.id === r.id ? { ...gr, width: nextW, height: nextH, layoutMode: "custom" } : gr,
@@ -2215,8 +2318,12 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       const wyMin = Math.min(m.startWorldY, wp.y);
       const wyMax = Math.max(m.startWorldY, wp.y);
 
+      const collapsedGroupIds = new Set(
+        stateRef.current.groups.filter((g) => g.collapsed).map((g) => g.id),
+      );
       const hitCardIds = new Set(m.initialCardIds);
       for (const c of stateRef.current.cards) {
+        if (c.groupId && collapsedGroupIds.has(c.groupId)) continue;
         if (c.x < wxMax && c.x + c.width > wxMin && c.y < wyMax && c.y + c.height > wyMin) {
           hitCardIds.add(c.id);
         }
@@ -2313,7 +2420,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         pushHistorySnapshot(gesture.snapshotBefore);
         if (gesture.groupOrigPositions.size === 0 && gesture.cardOrigPositions.size > 0) {
           const movedIds = new Set(gesture.cardOrigPositions.keys());
-          setCanvasState((prev) => applyCardDropMembership(prev, movedIds));
+          commitCanvasState((prev) => applyCardDropMembership(prev, movedIds));
         }
       } else if (gesture.originKind === "card") {
         const clickedCard = stateRef.current.cards.find((c) => c.id === gesture.primaryId);
@@ -2666,17 +2773,25 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     [persistCardDraft],
   );
 
-  const handleMeasuredCardHeightGrow = useCallback((cardId: string, measuredHeight: number) => {
-    setCanvasState((prev) =>
-      applyCardHeightUpdate(
-        prev,
-        cardId,
-        measuredHeight,
-        undefined,
-        layoutOptionsRef.current.cardLayout,
-      ),
-    );
-  }, []);
+  const handleMeasuredCardHeightGrow = useCallback(
+    (cardId: string, measuredHeight: number) => {
+      const isEditingThisCard = cardId === editingCardIdRef.current;
+      if (isEditingThisCard) {
+        editHeightGrewCardIdRef.current = cardId;
+      }
+      commitCanvasState((prev) =>
+        applyCardHeightUpdate(
+          prev,
+          cardId,
+          measuredHeight,
+          undefined,
+          layoutOptionsRef.current.cardLayout,
+          isEditingThisCard,
+        ),
+      );
+    },
+    [commitCanvasState],
+  );
 
   const handleDeleteSingleCard = useCallback(
     (cardId: string) => deleteCardsByIds(new Set([cardId])),
@@ -2871,11 +2986,6 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     });
   }, []);
 
-  const handleSelectTool = useCallback((nextTool: CanvasToolMode) => {
-    setTool(nextTool);
-    if (nextTool !== "connect") setConnectingFrom(null);
-  }, []);
-
   const handleChangeStrokeSize = useCallback(
     (size: number) => {
       if (tool === "highlighter") setHighlighterSize(size);
@@ -2970,7 +3080,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         });
       }}
       className={cn(
-        "relative h-dvh w-full overflow-hidden bg-shell/65 select-none touch-none",
+        "relative h-dvh w-full overflow-clip bg-shell/65 select-none touch-none",
         stageCursor,
       )}
     >
@@ -3060,6 +3170,13 @@ export function CourseCanvasPage({ course }: { course: Course }) {
             const lessonTooltip = lessonItem
               ? `${lessonItem.moduleTitle} — ${lessonItem.title}`
               : undefined;
+            const externalLessonUrl =
+              lessonItem?.url &&
+              /^https?:\/\//i.test(lessonItem.url) &&
+              !lessonItem.filePath &&
+              !lessonItem.youtubeId
+                ? lessonItem.url
+                : undefined;
 
             return (
               <CanvasCardView
@@ -3068,6 +3185,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
                 card={card}
                 lessonCode={lessonCode}
                 lessonTooltip={lessonTooltip}
+                externalLessonUrl={externalLessonUrl}
                 selected={selectedCardIds.has(card.id)}
                 isEditing={editingCardId === card.id}
                 isConnectSource={connectingFrom?.cardId === card.id}
@@ -3144,7 +3262,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         strokeColor={strokeColor}
         strokeSize={tool === "highlighter" ? highlighterSize : penSize}
         layoutOptions={layoutOptions}
-        onSelectTool={handleSelectTool}
+        onSelectTool={selectTool}
         onChangeStrokeColor={setStrokeColor}
         onChangeStrokeSize={handleChangeStrokeSize}
         onUndo={handleUndo}

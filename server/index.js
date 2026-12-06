@@ -75,6 +75,9 @@ function isAllowedLanHostname(rawHostname) {
 function isAllowedCorsOrigin(origin) {
     try {
         const parsed = new URL(origin)
+        if (parsed.protocol === 'chrome-extension:') {
+            return true
+        }
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
             return false
         }
@@ -114,7 +117,7 @@ app.use(express.json({ limit: '50mb' }))
 app.get('/api/health', (req, res) => {
     res.json({
         status: 'ok',
-        version: '8.0.0-beta',
+        version: '9.0.0-beta',
         channel: 'beta',
         port: server?.address()?.port || DEFAULT_PORT,
         dataDir: getDataDir(),
@@ -198,7 +201,7 @@ async function start() {
         console.log('')
         console.log('  ╔══════════════════════════════════════════╗')
         console.log('  ║                                          ║')
-        console.log(`  ║   🎓 TutIn Server v8.0 Beta              ║`)
+        console.log(`  ║   🎓 TutIn Server v9.0 Beta              ║`)
         console.log(`  ║   http://127.0.0.1:${port}                 ║`)
         console.log('  ║                                          ║')
         console.log(`  ║   Data: ${getDataDir()}`)

@@ -97,7 +97,6 @@ export interface CanvasSummaryMetrics {
   strokeCount: number;
 }
 
-export const CANVAS_STORAGE_PREFIX = "tutin_course_canvas_";
 export const CANVAS_GROUP_HEADER_HEIGHT = 48;
 export const CANVAS_ARTBOARD_TOP_PAD = CANVAS_GROUP_HEADER_HEIGHT + 14;
 export const CANVAS_CARD_WIDTH = 320;
@@ -493,7 +492,8 @@ export function saveCourseCanvas(state: CourseCanvasState): void {
   }
   const timer = window.setTimeout(() => {
     pendingCanvasSaves.delete(state.courseId);
-    void saveCourseCanvasToServer(payload);
+    const latest = canvasMemoryCache.get(state.courseId) ?? payload;
+    void saveCourseCanvasToServer(latest);
   }, 220);
   pendingCanvasSaves.set(state.courseId, timer);
 }
@@ -544,7 +544,7 @@ export function flushPendingCanvasSave(courseId: string): void {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...latest, updatedAt: Date.now() }),
         keepalive: true,
-      }).catch(() => { });
+      }).catch(() => {});
     }
     return;
   }
@@ -557,7 +557,7 @@ export function flushPendingCanvasSave(courseId: string): void {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(pendingVp.viewport),
       keepalive: true,
-    }).catch(() => { });
+    }).catch(() => {});
   }
 }
 
@@ -851,14 +851,14 @@ export function layoutCardsInArtboard(
     ordered.reduce((sum, c) => sum + c.height, 0) + (ordered.length - 1) * CANVAS_CARD_GAP;
   const targetCols =
     cardLayout === "single" ||
-      ordered.length <= 2 ||
-      totalStackedH <= CANVAS_ARTBOARD_TARGET_COL_HEIGHT
+    ordered.length <= 2 ||
+    totalStackedH <= CANVAS_ARTBOARD_TARGET_COL_HEIGHT
       ? 1
       : Math.min(
-        CANVAS_ARTBOARD_MAX_COLS,
-        ordered.length,
-        Math.max(2, Math.ceil(totalStackedH / CANVAS_ARTBOARD_TARGET_COL_HEIGHT)),
-      );
+          CANVAS_ARTBOARD_MAX_COLS,
+          ordered.length,
+          Math.max(2, Math.ceil(totalStackedH / CANVAS_ARTBOARD_TARGET_COL_HEIGHT)),
+        );
 
   const startX = group.x + CANVAS_PADDING_X;
   const startY = group.y + CANVAS_ARTBOARD_TOP_PAD;
@@ -1163,7 +1163,7 @@ export function findFreeSlotInGroup(
     cardLayout !== "single" &&
     distinctColCount < CANVAS_ARTBOARD_MAX_COLS &&
     nextYInLastCol - group.y + cardHeight + CANVAS_PADDING_BOTTOM >
-    CANVAS_ARTBOARD_TARGET_COL_HEIGHT;
+      CANVAS_ARTBOARD_TARGET_COL_HEIGHT;
 
   const x = shouldStartNextColumn ? Math.round(lastColMaxRight + CANVAS_CARD_GAP) : rightmostX;
   let y = shouldStartNextColumn ? baseStartY : nextYInLastCol;
@@ -1207,13 +1207,13 @@ export function reconcileCanvasWithNotes(
     !existingState || (existingState.groups.length === 0 && existingState.cards.length === 0);
   const base = existingState
     ? {
-      ...existingState,
-      groups: existingState.groups.map((g) => ({ ...g })),
-      cards: existingState.cards.map((c) => ({ ...c })),
-      edges: existingState.edges.map((e) => ({ ...e })),
-      strokes: existingState.strokes.map((s) => ({ ...s })),
-      dismissedNoteIds: [...existingState.dismissedNoteIds],
-    }
+        ...existingState,
+        groups: existingState.groups.map((g) => ({ ...g })),
+        cards: existingState.cards.map((c) => ({ ...c })),
+        edges: existingState.edges.map((e) => ({ ...e })),
+        strokes: existingState.strokes.map((s) => ({ ...s })),
+        dismissedNoteIds: [...existingState.dismissedNoteIds],
+      }
     : createEmptyCanvasState(courseId);
 
   const noteById = new Map(notes.map((n) => [n.id, n]));
@@ -1304,8 +1304,8 @@ export function reconcileCanvasWithNotes(
   const legacyFlatIds = new Set<string>(
     legacyFlatCandidates.length >= 2
       ? legacyFlatCandidates
-        .filter((c) => !findVideoArtboardGroup(base.groups, c.originLessonIdx!, courseId))
-        .map((c) => c.id)
+          .filter((c) => !findVideoArtboardGroup(base.groups, c.originLessonIdx!, courseId))
+          .map((c) => c.id)
       : [],
   );
   for (const card of base.cards) {
@@ -1330,7 +1330,11 @@ export function reconcileCanvasWithNotes(
     if (existingCard) {
       // Option A: Live content/timestamp update without moving user-positioned card
       const changedContent = existingCard.htmlContent !== note.content;
-      const estimatedH = estimateVideoNoteCardHeight(note.content, note.images.length);
+      const estimatedH = estimateVideoNoteCardHeight(
+        note.content,
+        note.images.length,
+        existingCard.width,
+      );
       const needsHeightBump = estimatedH > existingCard.height;
 
       existingCard.htmlContent = note.content;
@@ -1615,12 +1619,29 @@ export function applyCardDropMembership(
     };
   });
 
+  const prevSizes = new Map(nextGroups.map((g) => [g.id, { w: g.width, h: g.height }]));
   fitArtboardsToChildren(nextGroups, nextCards);
+  const expandedIds = nextGroups
+    .filter((g) => {
+      const prev = prevSizes.get(g.id);
+      return prev ? g.width > prev.w || g.height > prev.h : false;
+    })
+    .map((g) => g.id);
+
+  let nextStrokes = state.strokes;
+  if (expandedIds.length > 0) {
+    nextStrokes = state.strokes.map((s) => ({
+      ...s,
+      points: s.points.map((pt) => [...pt] as [number, number, number]),
+    }));
+    resolveArtboardOverlaps(expandedIds, nextGroups, nextCards, nextStrokes);
+  }
 
   return {
     ...state,
     groups: nextGroups,
     cards: nextCards,
+    strokes: nextStrokes,
     edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
   };
 }
@@ -1631,6 +1652,8 @@ export function applyCardHeightUpdate(
   nextHeight: number,
   htmlContent?: string,
   cardLayout: CanvasArtboardCardLayout = DEFAULT_CANVAS_LAYOUT_OPTIONS.cardLayout,
+  deferReflow = false,
+  forceReflow = false,
 ): CourseCanvasState {
   const target = state.cards.find((c) => c.id === cardId);
   if (!target) return state;
@@ -1638,16 +1661,16 @@ export function applyCardHeightUpdate(
   const clampedHeight = Math.max(target.height, Math.min(12000, Math.ceil(nextHeight)));
   const contentChanged = htmlContent !== undefined && htmlContent !== target.htmlContent;
   const heightChanged = clampedHeight > target.height;
-  if (!contentChanged && !heightChanged) return state;
+  if (!contentChanged && !heightChanged && !forceReflow) return state;
 
   const nextGroups = state.groups.map((g) => ({ ...g }));
   const nextCards = state.cards.map((c) =>
     c.id === cardId
       ? {
-        ...c,
-        ...(htmlContent !== undefined ? { htmlContent, updatedAt: Date.now() } : {}),
-        height: clampedHeight,
-      }
+          ...c,
+          ...(htmlContent !== undefined ? { htmlContent, updatedAt: Date.now() } : {}),
+          height: clampedHeight,
+        }
       : { ...c },
   );
   const nextStrokes = state.strokes.map((s) => ({
@@ -1656,7 +1679,7 @@ export function applyCardHeightUpdate(
   }));
 
   const expandedIds: string[] = [];
-  if (target.groupId) {
+  if (target.groupId && !deferReflow) {
     const group = nextGroups.find((g) => g.id === target.groupId);
     if (group && group.type === "video-artboard" && group.layoutMode === "auto") {
       const prevW = group.width;
@@ -1668,9 +1691,18 @@ export function applyCardHeightUpdate(
     }
   }
 
+  const prevFitSizes = new Map(nextGroups.map((g) => [g.id, { w: g.width, h: g.height }]));
   fitArtboardsToChildren(nextGroups, nextCards);
-  if (expandedIds.length > 0) {
-    resolveArtboardOverlaps(expandedIds, nextGroups, nextCards, nextStrokes);
+  if (!deferReflow) {
+    for (const g of nextGroups) {
+      const prev = prevFitSizes.get(g.id);
+      if (prev && (g.width > prev.w || g.height > prev.h) && !expandedIds.includes(g.id)) {
+        expandedIds.push(g.id);
+      }
+    }
+    if (expandedIds.length > 0) {
+      resolveArtboardOverlaps(expandedIds, nextGroups, nextCards, nextStrokes);
+    }
   }
 
   return {
@@ -1849,7 +1881,7 @@ export function tidySelectedCards(state: CourseCanvasState, cardIds: string[]): 
     const ordered = [...selected].sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
     const targetX = sharedGroupId
       ? (nextGroups.find((g) => g.id === sharedGroupId)?.x ?? minX - CANVAS_PADDING_X) +
-      CANVAS_PADDING_X
+        CANVAS_PADDING_X
       : minX;
     let cy = minY;
     for (const c of ordered) {
@@ -2244,21 +2276,21 @@ export function tidyAllCanvasArtboards(
     contentBottom =
       layoutOptions.boardLayout === "masonry"
         ? layoutGroupsInMasonry(
-          customGroups,
-          nextCards,
-          nextStrokes,
-          CANVAS_START_X,
-          customStartY,
-          targetRowWidth,
-        )
+            customGroups,
+            nextCards,
+            nextStrokes,
+            CANVAS_START_X,
+            customStartY,
+            targetRowWidth,
+          )
         : layoutGroupsInWrappedRows(
-          customGroups,
-          nextCards,
-          nextStrokes,
-          CANVAS_START_X,
-          customStartY,
-          targetRowWidth,
-        );
+            customGroups,
+            nextCards,
+            nextStrokes,
+            CANVAS_START_X,
+            customStartY,
+            targetRowWidth,
+          );
   }
 
   const orderedGroups = [...videoGroups, ...customGroups];

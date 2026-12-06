@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TutIn</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="brand" id="brandStatus" title="Checking TutIn...">
+      <svg class="dot-logo" id="dotLogo" viewBox="0 0 30 30" aria-hidden="true"></svg>
+      <h1>TutIn</h1>
+    </div>
+
+    <button type="button" class="icon-btn" id="openPanelBtn" title="Open side panel" aria-label="Open side panel">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect width="18" height="18" x="3" y="3" rx="2"/>
+        <path d="M15 3v18"/>
+        <path d="m10 15-3-3 3-3"/>
+      </svg>
+    </button>
+  </header>
+
+  <main class="tile-grid" aria-label="Player controls">
+    <button type="button" class="tile" role="switch" aria-checked="true" data-key="overlayEnabled" title="Show player buttons">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+        <circle cx="12" cy="12" r="3"/>
+      </svg>
+      <span>Buttons</span>
+    </button>
+
+    <button type="button" class="tile" role="switch" aria-checked="true" data-key="sidePanelBtnEnabled" title="Show panel toggle on player">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect width="18" height="18" x="3" y="3" rx="2"/>
+        <path d="M15 3v18"/>
+        <path d="m10 15-3-3 3-3"/>
+      </svg>
+      <span>Panel</span>
+    </button>
+
+    <button type="button" class="tile" role="switch" aria-checked="true" data-key="shortcutsEnabled" title="Alt+T panel, Alt+S capture, [ ] speed">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect width="20" height="14" x="2" y="5" rx="2"/>
+        <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/>
+      </svg>
+      <span>Keys</span>
+    </button>
+
+    <div class="tile tile-wide" id="speedTile" role="switch" tabindex="0" aria-checked="true" data-key="speedEnabled" title="Toggle speed control">
+      <span class="tile-label">Speed</span>
+      <div class="tile-controls">
+        <div class="speed-pill" id="speedPill" role="group" aria-label="Playback speed">
+          <button type="button" class="sp-btn" id="speedDown" aria-label="Decrease speed" title="Slower">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+          </button>
+          <label class="sp-val" title="Speed">
+            <input type="text" id="speedInput" inputmode="decimal" value="1" autocomplete="off" spellcheck="false" aria-label="Playback speed">
+            <span>x</span>
+          </label>
+          <button type="button" class="sp-btn" id="speedUp" aria-label="Increase speed" title="Faster">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          </button>
+        </div>
+
+        <button type="button" class="scope-btn" id="scopeBtn" title="Speed scope">All</button>
+      </div>
+    </div>
+
+    <div class="tile tile-wide" id="screenshotTile" role="switch" tabindex="0" aria-checked="true" data-key="screenshotEnabled" title="Toggle screenshot button">
+      <span class="tile-label">Screenshot</span>
+      <div class="seg" role="group" aria-label="Screenshot action">
+        <button type="button" data-action="copy">Copy</button>
+        <button type="button" data-action="download">Save</button>
+        <button type="button" data-action="note">Note</button>
+      </div>
+    </div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

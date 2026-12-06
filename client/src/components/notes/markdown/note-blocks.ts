@@ -2,8 +2,10 @@ import {
   BLOCK_TAG_SET,
   HEADING_TAG_SET,
   HR_LINE_REGEX,
+  MD_ACTIVE_ATTR,
   MD_HR_SYNTAX_ATTR,
   MD_SYNTAX_ATTR,
+  MD_URL_ATTR,
   cleanTrailingEmptyNodes,
   ensureElementHasBreakIfEmpty,
   getCaretBookmark,
@@ -11,6 +13,7 @@ import {
   getCollapsedSelectionRange,
   getEditableScope,
   getFirstEditableTarget,
+  getLogicalCaretOffsetInNode,
   getTaskContentSpan,
   getTextWithoutArtifacts,
   hasOwnInlineContent,
@@ -25,11 +28,13 @@ import {
   normalizeEmptyBreak,
   placeCaret,
   placeCaretAtEnd,
+  placeCaretAtLogicalOffset,
   placeCaretAtStart,
   resolveFocusTarget,
   restoreCaretBookmark,
   sanitizeHttpUrl,
   stripZeroWidth,
+  syncCodeBlockEol,
 } from "./note-dom";
 import { syncLiveMarkdownSyntax, unwrapBlockSyntaxToParagraph } from "./note-live-preview";
 import {
@@ -411,9 +416,8 @@ function replaceWithCodeBlock(
   const trailingText = stripZeroWidth(trailingFrag.textContent || "");
   if (trailingText) {
     code.textContent = trailingText;
-  } else {
-    code.appendChild(document.createElement("br"));
   }
+  syncCodeBlockEol(code);
   pre.appendChild(code);
   insertBlockReplacement(editor, target, pre, code);
 }
@@ -592,25 +596,25 @@ function exitBlockToParagraph(block: HTMLElement): HTMLElement {
   return p;
 }
 
-function handleEnterInsideCodeBlock(
-  editor: HTMLElement,
-  pre: HTMLElement,
-  range: Range,
-  shiftKey: boolean,
-): boolean {
-  const code = pre.querySelector(":scope > code") || pre;
+function handleEnterInsideCodeBlock(editor: HTMLElement, pre: HTMLElement, range: Range): boolean {
+  const code = (pre.querySelector(":scope > code") || pre) as HTMLElement;
 
-  if (shiftKey) {
-    exitBlockToParagraph(pre);
-    syncLiveMarkdownSyntax(editor);
-    return true;
-  }
-
-  const syntaxSpan = isInsideMarkdownSyntax(range.startContainer, pre);
-  if (syntaxSpan) {
-    const kind = syntaxSpan.getAttribute(MD_SYNTAX_ATTR);
+  const startSyntax = isInsideMarkdownSyntax(range.startContainer, pre);
+  const endSyntax = isInsideMarkdownSyntax(range.endContainer, pre);
+  if (startSyntax && startSyntax === endSyntax) {
+    const kind = startSyntax.getAttribute(MD_SYNTAX_ATTR);
     if (kind === "code-open") {
-      placeCaretAtStart(code as HTMLElement);
+      if (range.collapsed && isCaretAtStartOfScope(startSyntax, range)) {
+        const p = document.createElement("p");
+        p.appendChild(document.createElement("br"));
+        pre.parentNode?.insertBefore(p, pre);
+        if (startSyntax.firstChild) {
+          placeCaret(startSyntax.firstChild, 0);
+        }
+        syncLiveMarkdownSyntax(editor);
+        return true;
+      }
+      placeCaretAtStart(code);
       syncLiveMarkdownSyntax(editor);
       return true;
     }
@@ -621,41 +625,21 @@ function handleEnterInsideCodeBlock(
     }
   }
 
-  if (!code.contains(range.startContainer)) {
-    placeCaretAtStart(code as HTMLElement);
-    return true;
+  // Clamp selection that straddles fence syntax spans into the editable `<code>` body.
+  const workRange = range.cloneRange();
+  if (!code.contains(workRange.startContainer)) {
+    const first = getFirstEditableTarget(code);
+    workRange.setStart(first.node, first.offset);
+  }
+  if (!code.contains(workRange.endContainer)) {
+    workRange.setEnd(code, code.childNodes.length);
   }
 
-  const beforeRange = document.createRange();
-  beforeRange.setStart(code, 0);
-  beforeRange.setEnd(range.startContainer, range.startOffset);
-  const afterRange = document.createRange();
-  afterRange.setStart(range.startContainer, range.startOffset);
-  afterRange.setEnd(code, code.childNodes.length);
-
-  const beforeText = stripZeroWidth(beforeRange.toString());
-  const afterText = stripZeroWidth(afterRange.toString());
-
-  if (afterText.length === 0 && beforeText.endsWith("\n")) {
-    const trimmed = beforeText.slice(0, -1);
-    code.textContent = trimmed;
-    if (!trimmed) code.appendChild(document.createElement("br"));
-    exitBlockToParagraph(pre);
-    syncLiveMarkdownSyntax(editor);
-    return true;
-  }
-
+  // Obsidian behavior: both Enter and Shift+Enter always insert a physical `\n` inside code blocks.
   const nlNode = document.createTextNode("\n");
-  range.deleteContents();
-  range.insertNode(nlNode);
-
-  if (afterText.length === 0) {
-    code.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
-    const eolBr = document.createElement("br");
-    eolBr.setAttribute("data-code-eol", "true");
-    nlNode.parentNode?.insertBefore(eolBr, nlNode.nextSibling);
-  }
-
+  workRange.deleteContents();
+  workRange.insertNode(nlNode);
+  syncCodeBlockEol(code);
   placeCaret(nlNode, 1);
   return true;
 }
@@ -663,11 +647,12 @@ function handleEnterInsideCodeBlock(
 function outdentListItem(editor: HTMLElement, li: HTMLElement): boolean {
   const list = li.parentElement;
   if (!list) return false;
+  const scope = getEditableScope(li);
+  const bookmark = getCaretBookmark(scope);
   li.querySelectorAll(`:scope > [${MD_SYNTAX_ATTR}]`).forEach((s) => s.remove());
   const parentLi = list.parentElement;
 
   if (!parentLi || parentLi.tagName.toLowerCase() !== "li" || !parentLi.parentElement) {
-    const bookmark = getCaretBookmark(li);
     const isTask = li.hasAttribute("data-task");
     const nestedLists: HTMLElement[] = [];
     const p = document.createElement("p");
@@ -698,9 +683,7 @@ function outdentListItem(editor: HTMLElement, li: HTMLElement): boolean {
     nestedLists.forEach((nl) => {
       if (nl.isConnected) mergeListWithAdjacentSiblings(nl as HTMLUListElement | HTMLOListElement);
     });
-    if (bookmark && !isTask) {
-      restoreCaretBookmark(p, bookmark);
-    } else {
+    if (!bookmark || !restoreCaretBookmark(p, bookmark)) {
       placeCaretAtStart(p);
     }
     syncLiveMarkdownSyntax(editor);
@@ -728,7 +711,9 @@ function outdentListItem(editor: HTMLElement, li: HTMLElement): boolean {
   if (list.children.length === 0) {
     list.remove();
   }
-  placeCaretAtStart(li);
+  if (!bookmark || !restoreCaretBookmark(getEditableScope(li), bookmark)) {
+    placeCaretAtStart(li);
+  }
   syncLiveMarkdownSyntax(editor);
   return true;
 }
@@ -737,6 +722,10 @@ function indentListItem(editor: HTMLElement, li: HTMLElement): boolean {
   const prevLi = li.previousElementSibling as HTMLElement | null;
   const list = li.parentElement;
   if (!prevLi || !list || prevLi.tagName.toLowerCase() !== "li") return true;
+
+  const scope = getEditableScope(li);
+  const bookmark = getCaretBookmark(scope);
+  li.querySelectorAll(`:scope > [${MD_SYNTAX_ATTR}]`).forEach((s) => s.remove());
 
   const isTask = li.hasAttribute("data-task");
   const listTag = list.tagName.toLowerCase();
@@ -750,21 +739,168 @@ function indentListItem(editor: HTMLElement, li: HTMLElement): boolean {
     prevLi.appendChild(subList);
   }
   subList.appendChild(li);
-  placeCaretAtStart(li);
+  if (!bookmark || !restoreCaretBookmark(getEditableScope(li), bookmark)) {
+    placeCaretAtStart(li);
+  }
   syncLiveMarkdownSyntax(editor);
   return true;
 }
 
+const ENTER_INLINE_MARK_TAGS = new Set([
+  "a",
+  "code",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "s",
+  "del",
+  "strike",
+  "mark",
+]);
+
+function stripDirectInlineSyntax(el: HTMLElement): void {
+  el.querySelectorAll(`:scope > [${MD_SYNTAX_ATTR}]`).forEach((s) => s.remove());
+  el.removeAttribute(MD_ACTIVE_ATTR);
+  el.removeAttribute(MD_URL_ATTR);
+}
+
+/**
+ * Prevents Enter / Shift+Enter from splitting active `[data-md-syntax]` spans across lines
+ * (which would cause live-preview reconciliation to unwrap both halves into raw delimiters).
+ */
+function prepareInlineMarksForEnter(
+  block: HTMLElement,
+  range: Range,
+): "none" | "exited-end" | "exited-start" | "stripped-middle" {
+  const chain: HTMLElement[] = [];
+  let curr: Node | null = range.startContainer;
+  while (curr && curr !== block) {
+    if (curr.nodeType === Node.ELEMENT_NODE) {
+      const el = curr as HTMLElement;
+      if (ENTER_INLINE_MARK_TAGS.has(el.tagName.toLowerCase())) {
+        chain.push(el);
+      }
+    }
+    curr = curr.parentNode;
+  }
+  if (chain.length === 0) return "none";
+
+  const outermost = chain[chain.length - 1]!;
+  const syntaxSpan = isInsideMarkdownSyntax(range.startContainer, outermost);
+  const syntaxKind = syntaxSpan?.getAttribute(MD_SYNTAX_ATTR);
+
+  // Empty auto-pair shell: remove cleanly and leave caret where it stood.
+  if (getTextWithoutArtifacts(outermost).length === 0 && !outermost.querySelector("img, br")) {
+    const parent = outermost.parentNode;
+    if (parent) {
+      const idx = Array.prototype.indexOf.call(parent.childNodes, outermost);
+      outermost.remove();
+      placeCaret(parent, Math.max(0, idx));
+    }
+    return "exited-end";
+  }
+
+  let atEnd = syntaxKind === "close";
+  if (!atEnd && syntaxKind !== "open") {
+    const afterRange = document.createRange();
+    afterRange.setStart(range.startContainer, range.startOffset);
+    afterRange.setEnd(outermost, outermost.childNodes.length);
+    const afterFrag = afterRange.cloneContents();
+    atEnd = getTextWithoutArtifacts(afterFrag).length === 0 && !afterFrag.querySelector("img, br");
+  }
+
+  let atStart = !atEnd && syntaxKind === "open";
+  if (!atStart && !atEnd) {
+    const beforeRange = document.createRange();
+    beforeRange.setStart(outermost, 0);
+    beforeRange.setEnd(range.startContainer, range.startOffset);
+    const beforeFrag = beforeRange.cloneContents();
+    atStart =
+      getTextWithoutArtifacts(beforeFrag).length === 0 && !beforeFrag.querySelector("img, br");
+  }
+
+  for (const el of chain) {
+    stripDirectInlineSyntax(el);
+  }
+
+  if (atEnd && outermost.parentNode) {
+    const nextRange = document.createRange();
+    nextRange.setStartAfter(outermost);
+    nextRange.collapse(true);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(nextRange);
+    return "exited-end";
+  }
+
+  if (atStart && outermost.parentNode) {
+    const nextRange = document.createRange();
+    nextRange.setStartBefore(outermost);
+    nextRange.collapse(true);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(nextRange);
+    return "exited-start";
+  }
+
+  return "stripped-middle";
+}
+
 export function applyMarkdownOnEnter(editor: HTMLElement, shiftKey: boolean): boolean {
-  const range = getCollapsedSelectionRange(editor);
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return false;
+  const initialRange = sel.getRangeAt(0);
+  if (
+    !editor.contains(initialRange.startContainer) ||
+    !editor.contains(initialRange.endContainer)
+  ) {
+    return false;
+  }
+
+  const startPre = isInsideTag(initialRange.startContainer, editor, ["pre"]);
+  const endPre = isInsideTag(initialRange.endContainer, editor, ["pre"]);
+  if (startPre && startPre === endPre) {
+    return handleEnterInsideCodeBlock(editor, startPre, initialRange);
+  }
+
+  if (!initialRange.collapsed) {
+    const startBlock = getClosestBlock(initialRange.startContainer, editor);
+    const endBlock = getClosestBlock(initialRange.endContainer, editor);
+    // Strip transient live syntax before deleting/splitting a non-collapsed range so spans aren't baked into text.
+    const bookmark = getCaretBookmark(editor);
+    editor.querySelectorAll(`[${MD_SYNTAX_ATTR}]`).forEach((s) => s.remove());
+    editor
+      .querySelectorAll(`[${MD_ACTIVE_ATTR}]`)
+      .forEach((el) => el.removeAttribute(MD_ACTIVE_ATTR));
+    editor.querySelectorAll(`[${MD_URL_ATTR}]`).forEach((el) => el.removeAttribute(MD_URL_ATTR));
+    if (bookmark) restoreCaretBookmark(editor, bookmark);
+
+    if (!startBlock || startBlock !== endBlock || shiftKey) {
+      return false;
+    }
+    const cleanRange = sel.rangeCount > 0 ? sel.getRangeAt(0) : initialRange;
+    cleanRange.deleteContents();
+    cleanRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(cleanRange);
+  }
+
+  let range = getCollapsedSelectionRange(editor);
   if (!range) return false;
 
   const pre = isInsideTag(range.startContainer, editor, ["pre"]);
   if (pre) {
-    return handleEnterInsideCodeBlock(editor, pre, range, shiftKey);
+    return handleEnterInsideCodeBlock(editor, pre, range);
   }
 
-  if (shiftKey) return false;
+  const activeBlockForShift = getClosestBlock(range.startContainer, editor);
+  if (shiftKey) {
+    if (activeBlockForShift) {
+      prepareInlineMarksForEnter(activeBlockForShift, range);
+    }
+    return false;
+  }
 
   const ctx = getLineContextAtCaret(editor, range);
   if (!ctx) return false;
@@ -788,6 +924,9 @@ export function applyMarkdownOnEnter(editor: HTMLElement, shiftKey: boolean): bo
       return true;
     }
   }
+
+  const inlinePrep = prepareInlineMarksForEnter(ctx.block, range);
+  range = getCollapsedSelectionRange(editor) || range;
 
   if (tag === "blockquote" || HEADING_TAG_SET.has(tag)) {
     const syntaxSpan = ctx.block.querySelector(":scope > [data-md-syntax]");
@@ -906,16 +1045,27 @@ export function applyMarkdownOnEnter(editor: HTMLElement, shiftKey: boolean): bo
     const br = document.createElement("br");
     range.deleteContents();
     range.insertNode(br);
-    if (afterText === "" && !br.nextSibling) {
+    let hasFollowingContent = false;
+    for (let sib = br.nextSibling; sib; sib = sib.nextSibling) {
+      if (sib.nodeType === Node.TEXT_NODE) {
+        if (stripZeroWidth(sib.nodeValue || "").length > 0) {
+          hasFollowingContent = true;
+          break;
+        }
+      } else {
+        hasFollowingContent = true;
+        break;
+      }
+    }
+    if (afterText === "" && !hasFollowingContent) {
       const sentinel = document.createElement("br");
       br.parentNode?.insertBefore(sentinel, br.nextSibling);
     }
     const r = document.createRange();
     r.setStartAfter(br);
     r.collapse(true);
-    const sel = window.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(r);
+    sel.removeAllRanges();
+    sel.addRange(r);
     return true;
   }
 
@@ -931,6 +1081,23 @@ export function applyMarkdownOnEnter(editor: HTMLElement, shiftKey: boolean): bo
     normalizeEmptyBreak(p);
     ctx.block.parentNode?.insertBefore(p, ctx.block.nextSibling);
     placeCaretAtStart(p);
+    syncLiveMarkdownSyntax(editor);
+    return true;
+  }
+
+  // Deterministic paragraph exit when pressing Enter at the edge of an inline mark
+  // prevents Chromium from cloning `<code>`/`<strong>` onto the new line.
+  if (inlinePrep === "exited-end" && isCaretAtEndOfScope(ctx.block, range)) {
+    exitBlockToParagraph(ctx.block);
+    syncLiveMarkdownSyntax(editor);
+    return true;
+  }
+  if (inlinePrep === "exited-start" && isCaretAtStartOfScope(ctx.block, range)) {
+    const p = document.createElement("p");
+    p.appendChild(document.createElement("br"));
+    ctx.block.parentNode?.insertBefore(p, ctx.block);
+    const first = getFirstEditableTarget(ctx.block);
+    placeCaret(first.node, first.offset);
     syncLiveMarkdownSyntax(editor);
     return true;
   }
@@ -1104,7 +1271,14 @@ function mergeEditableBlockInto(
       }
       return true;
     }
-    return false;
+    // Never let Chromium's native Backspace merge a non-empty paragraph into `<pre>` or an image block.
+    if (targetTag === "pre") {
+      const closeSpan = getDirectSyntaxChild(targetBlock, "code-close");
+      placeCaretAtEnd(closeSpan || getEditableScope(targetBlock));
+      syncLiveMarkdownSyntax(editor);
+      return true;
+    }
+    return targetBlock.hasAttribute("data-note-image-block");
   }
 
   const resolvedTarget =
@@ -1246,10 +1420,11 @@ export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
     }
 
     if (openSpan?.contains(range.startContainer)) {
-      if (
-        isCaretAtStartOfScope(openSpan, range) &&
-        removePrecedingDividerOrEmptyBlock(block, editor)
-      ) {
+      if (isCaretAtStartOfScope(openSpan, range)) {
+        if (removePrecedingDividerOrEmptyBlock(block, editor)) {
+          return true;
+        }
+        // Absorb Backspace at offset 0 of `code-open` so native merge doesn't corrupt `<pre>`.
         return true;
       }
       return false;
@@ -1264,15 +1439,12 @@ export function applyMarkdownOnBackspace(editor: HTMLElement): boolean {
         syncLiveMarkdownSyntax(editor);
         return true;
       }
-      if (removePrecedingDividerOrEmptyBlock(block, editor)) {
-        return true;
-      }
       if (openSpan) {
         placeCaretAtEnd(openSpan);
         syncLiveMarkdownSyntax(editor);
         return true;
       }
-      return false;
+      return true;
     }
 
     return false;
@@ -1352,6 +1524,14 @@ export function applyMarkdownOnDelete(editor: HTMLElement): boolean {
       syncLiveMarkdownSyntax(editor);
       return true;
     }
+    if (closeSpan?.contains(range.startContainer) && isCaretAtEndOfScope(closeSpan, range)) {
+      const next = block.nextElementSibling as HTMLElement | null;
+      if (next && (next.tagName.toLowerCase() === "hr" || isEmptyTextBlockElement(next))) {
+        next.remove();
+      }
+      // Never let native Delete pull the next block into the closing fence span.
+      return true;
+    }
     return false;
   }
 
@@ -1360,8 +1540,55 @@ export function applyMarkdownOnDelete(editor: HTMLElement): boolean {
     return true;
   }
 
-  if (block.parentElement !== editor) return false;
   if (!isCaretAtBlockBoundaryEnd(block, range)) return false;
+
+  if (tag === "li") {
+    const nextLi = block.nextElementSibling as HTMLElement | null;
+    if (nextLi && nextLi.tagName.toLowerCase() === "li") {
+      nextLi.querySelectorAll(`:scope > [${MD_SYNTAX_ATTR}]`).forEach((s) => s.remove());
+      const nextNestedLists = Array.from(nextLi.children).filter((child) => {
+        const cTag = child.tagName.toLowerCase();
+        return cTag === "ul" || cTag === "ol";
+      }) as HTMLElement[];
+      const donor = document.createElement("p");
+      const nextScope = getEditableScope(nextLi);
+      while (nextScope.firstChild) {
+        const child = nextScope.firstChild;
+        if (
+          child.nodeType === Node.ELEMENT_NODE &&
+          ((child as HTMLElement).hasAttribute("data-task-checkbox") ||
+            (child as HTMLElement).hasAttribute(MD_SYNTAX_ATTR) ||
+            ["ul", "ol"].includes((child as HTMLElement).tagName.toLowerCase()))
+        ) {
+          child.remove();
+          continue;
+        }
+        donor.appendChild(child);
+      }
+      nextNestedLists.forEach((nl) => block.appendChild(nl));
+      nextLi.remove();
+      return mergeEditableBlockInto(editor, block, donor);
+    }
+    const parentList = block.parentElement;
+    if (parentList && parentList.parentElement === editor) {
+      const nextAfterList = parentList.nextElementSibling as HTMLElement | null;
+      if (!nextAfterList) return false;
+      const nextAfterTag = nextAfterList.tagName.toLowerCase();
+      if (nextAfterTag === "hr") {
+        nextAfterList.remove();
+        return true;
+      }
+      if (
+        (nextAfterTag === "p" || nextAfterTag === "div") &&
+        !nextAfterList.hasAttribute("data-note-image-block")
+      ) {
+        return mergeEditableBlockInto(editor, block, nextAfterList);
+      }
+    }
+    return false;
+  }
+
+  if (block.parentElement !== editor) return false;
 
   const next = block.nextElementSibling as HTMLElement | null;
   if (!next) return false;
@@ -1393,36 +1620,115 @@ export function applyMarkdownOnDelete(editor: HTMLElement): boolean {
   return false;
 }
 
+function setCodeLogicalSelection(codeEl: HTMLElement, startOff: number, endOff: number): void {
+  if (startOff === endOff) {
+    if (!placeCaretAtLogicalOffset(codeEl, startOff)) {
+      placeCaretAtStart(codeEl);
+    }
+    return;
+  }
+  const textNode = codeEl.firstChild;
+  if (textNode && textNode.nodeType === Node.TEXT_NODE) {
+    const maxLen = textNode.nodeValue?.length ?? 0;
+    const sel = window.getSelection();
+    if (sel) {
+      const next = document.createRange();
+      next.setStart(textNode, Math.max(0, Math.min(startOff, maxLen)));
+      next.setEnd(textNode, Math.max(0, Math.min(endOff, maxLen)));
+      sel.removeAllRanges();
+      sel.addRange(next);
+      return;
+    }
+  }
+  placeCaretAtLogicalOffset(codeEl, endOff);
+}
+
 export function applyMarkdownOnTab(editor: HTMLElement, shiftKey: boolean): boolean {
-  const range = getCollapsedSelectionRange(editor);
-  if (!range) return false;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) {
+    return false;
+  }
 
   const pre = isInsideTag(range.startContainer, editor, ["pre"]);
-  if (pre) {
-    if (isInsideMarkdownSyntax(range.startContainer, pre)) return true;
-    if (!shiftKey) {
-      const spaces = document.createTextNode("  ");
-      range.deleteContents();
-      range.insertNode(spaces);
-      placeCaret(spaces, 2);
-    } else if (range.startContainer.nodeType === Node.TEXT_NODE) {
-      const tn = range.startContainer as Text;
-      const val = tn.nodeValue || "";
-      const off = range.startOffset;
-      const before = val.slice(0, off);
-      const spacesMatch = /( {1,2})$/.exec(before);
-      if (spacesMatch) {
-        const removeLen = spacesMatch[1]!.length;
-        tn.nodeValue = val.slice(0, off - removeLen) + val.slice(off);
-        placeCaret(tn, off - removeLen);
-      }
+  if (pre && pre === isInsideTag(range.endContainer, editor, ["pre"])) {
+    if (
+      isInsideMarkdownSyntax(range.startContainer, pre) ||
+      isInsideMarkdownSyntax(range.endContainer, pre)
+    ) {
+      return true;
     }
+    const codeEl = (pre.querySelector(":scope > code") || pre) as HTMLElement;
+    syncCodeBlockEol(codeEl);
+    const text = stripZeroWidth(codeEl.textContent || "");
+    const startOff = getLogicalCaretOffsetInNode(codeEl, range.startContainer, range.startOffset);
+    const endOff = range.collapsed
+      ? startOff
+      : getLogicalCaretOffsetInNode(codeEl, range.endContainer, range.endOffset);
+
+    if (range.collapsed && !shiftKey) {
+      codeEl.textContent = text.slice(0, startOff) + "  " + text.slice(startOff);
+      syncCodeBlockEol(codeEl);
+      placeCaretAtLogicalOffset(codeEl, startOff + 2);
+      return true;
+    }
+
+    if (range.collapsed && shiftKey) {
+      const lineStart = startOff === 0 ? 0 : text.lastIndexOf("\n", startOff - 1) + 1;
+      let removed = 0;
+      if (text.startsWith("  ", lineStart)) removed = 2;
+      else if (text.startsWith(" ", lineStart) || text.startsWith("\t", lineStart)) removed = 1;
+      if (removed > 0) {
+        codeEl.textContent = text.slice(0, lineStart) + text.slice(lineStart + removed);
+        syncCodeBlockEol(codeEl);
+        placeCaretAtLogicalOffset(codeEl, Math.max(lineStart, startOff - removed));
+      }
+      return true;
+    }
+
+    // Multi-line or inline selection indent/outdent inside `<pre>`
+    const blockStart = startOff === 0 ? 0 : text.lastIndexOf("\n", startOff - 1) + 1;
+    const effectiveEnd = endOff > startOff && text[endOff - 1] === "\n" ? endOff - 1 : endOff;
+    const lineEndIdx = text.indexOf("\n", effectiveEnd);
+    const blockEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+    const lines = text.slice(blockStart, blockEnd).split("\n");
+
+    let newStart = startOff;
+    let newEnd = endOff;
+    let updatedSlice: string;
+
+    if (!shiftKey) {
+      updatedSlice = lines.map((line) => `  ${line}`).join("\n");
+      newStart = startOff + 2;
+      newEnd = endOff + 2 * lines.length;
+    } else {
+      let removedFirst = 0;
+      let totalRemoved = 0;
+      updatedSlice = lines
+        .map((line, idx) => {
+          let r = 0;
+          if (line.startsWith("  ")) r = 2;
+          else if (line.startsWith(" ") || line.startsWith("\t")) r = 1;
+          if (idx === 0) removedFirst = r;
+          totalRemoved += r;
+          return line.slice(r);
+        })
+        .join("\n");
+      newStart = Math.max(blockStart, startOff - removedFirst);
+      newEnd = Math.max(newStart, endOff - totalRemoved);
+    }
+
+    codeEl.textContent = text.slice(0, blockStart) + updatedSlice + text.slice(blockEnd);
+    syncCodeBlockEol(codeEl);
+    setCodeLogicalSelection(codeEl, newStart, newEnd);
     return true;
   }
 
-  const block = getClosestBlock(range.startContainer, editor);
-  if (block && block.tagName.toLowerCase() === "li") {
-    return shiftKey ? outdentListItem(editor, block) : indentListItem(editor, block);
+  const startBlock = getClosestBlock(range.startContainer, editor);
+  const endBlock = getClosestBlock(range.endContainer, editor);
+  if (startBlock && startBlock === endBlock && startBlock.tagName.toLowerCase() === "li") {
+    return shiftKey ? outdentListItem(editor, startBlock) : indentListItem(editor, startBlock);
   }
 
   return false;

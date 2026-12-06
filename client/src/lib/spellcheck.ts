@@ -844,7 +844,7 @@ export function inspectAppContextTarget({
     if (!editableRoot || editableRoot.contains(active.commonAncestorContainer)) {
       savedRange = active.cloneRange();
       if (!active.collapsed) {
-        selectedPayload = extractRangeClipboardPayload(active, sel.toString());
+        selectedPayload = extractRangeClipboardPayload(active);
         selectedText = selectedPayload.plain;
       }
     }
@@ -862,7 +862,7 @@ export function inspectAppContextTarget({
         sel?.removeAllRanges();
         sel?.addRange(clickedWord.range);
         savedRange = clickedWord.range.cloneRange();
-        selectedPayload = extractRangeClipboardPayload(savedRange, clickedWord.word);
+        selectedPayload = extractRangeClipboardPayload(savedRange);
         selectedText = selectedPayload.plain;
       } else if (!savedRange) {
         const point = getCaretPoint(clientX, clientY);

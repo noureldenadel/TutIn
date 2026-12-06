@@ -41,7 +41,10 @@ export function noteHtmlToMarkdown(html: string): string {
     if (tag === "pre") {
       const codeEl = el.querySelector("code");
       const lang = codeEl?.getAttribute("data-lang") || "";
-      const code = (codeEl?.textContent || el.textContent || "").replace(/\u200B/g, "").trimEnd();
+      const source = (codeEl ?? el).cloneNode(true) as HTMLElement;
+      source.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
+      source.querySelectorAll("br").forEach((br) => br.replaceWith(doc.createTextNode("\n")));
+      const code = (source.textContent || "").replace(/\u200B/g, "").trimEnd();
       return `\`\`\`${lang}\n${code}\n\`\`\``;
     }
     if (HEADING_TAG_SET.has(tag)) {
@@ -50,7 +53,17 @@ export function noteHtmlToMarkdown(html: string): string {
       return text ? `${"#".repeat(level)} ${text}` : "";
     }
     if (tag === "blockquote") {
-      const text = renderInline(el).trim();
+      const hasBlockChildren = Array.from(el.children).some((c) =>
+        ["p", "div", "blockquote", "ul", "ol", "pre", "h1", "h2", "h3", "h4", "h5", "h6"].includes(
+          c.tagName.toLowerCase(),
+        ),
+      );
+      const text = hasBlockChildren
+        ? Array.from(el.childNodes)
+            .map((c) => renderBlock(c))
+            .filter(Boolean)
+            .join("\n")
+        : renderInline(el).trim();
       return text
         ? text
             .split("\n")
@@ -59,7 +72,8 @@ export function noteHtmlToMarkdown(html: string): string {
         : "";
     }
     if (tag === "ul" || tag === "ol") {
-      const start = Number.parseInt(el.getAttribute("start") || "1", 10) || 1;
+      const parsedStart = Number.parseInt(el.getAttribute("start") || "1", 10);
+      const start = Number.isNaN(parsedStart) ? 1 : parsedStart;
       return Array.from(el.children)
         .filter((c) => c.tagName.toLowerCase() === "li")
         .map((li, idx) => {
@@ -100,5 +114,5 @@ export function noteHtmlToMarkdown(html: string): string {
   return Array.from(doc.body.childNodes)
     .map((n) => renderBlock(n))
     .filter(Boolean)
-    .join("\n");
+    .join("\n\n");
 }

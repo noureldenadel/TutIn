@@ -62,7 +62,7 @@ import {
   isCaretAtEndOfScope,
   isCaretAtStartOfScope,
   isImageBlockElement,
-  isInsideMarkdownSyntax,
+  isInsideTag,
   mergeListWithAdjacentSiblings,
   moveCaretOutOfImageBlock,
   normalizeEditorImageBlocks,
@@ -70,12 +70,14 @@ import {
   normalizeEmptyEditorOnMount,
   normalizeListStructure,
   normalizePasteSelectionRange,
+  placeCaret,
   placeCaretAtEnd,
   placeCaretAtStart,
   placeCaretInEditableBlockAtY,
   reconcileActiveMarkdownSyntax,
   resolveArrowIntoHorizontalRule,
   resolveArrowIntoImageBlock,
+  resolveArrowOutOfCodeBlock,
   resolveBlockPrefixOnArrow,
   resolveFocusTarget,
   resolveImageBoundaryBeforeBackspace,
@@ -86,9 +88,11 @@ import {
   sanitizeHttpUrl,
   sanitizeStoredNoteHtml,
   splitListAroundItem,
+  splitListBlockForImage,
   stripChromiumInlineArtifacts,
   stripSyntaxBeforeExecCommand,
   stripZeroWidth,
+  syncCodeBlockEol,
   syncImageBlockAlignments,
   syncImageTailParagraphs,
   syncLiveMarkdownSyntax,
@@ -242,7 +246,7 @@ function writeSelectionRangeToClipboardEvent<T extends HTMLElement>(
     }
     copyRange = clamped;
   }
-  const payload = extractRangeClipboardPayload(copyRange, sel.toString());
+  const payload = extractRangeClipboardPayload(copyRange);
   if (!payload.hasContent) return null;
   e.preventDefault();
   e.clipboardData.setData("text/html", payload.html);
@@ -990,51 +994,7 @@ function insertImageBlockCleanly(
       afterRange.setStart(range.endContainer, range.endOffset);
       afterRange.setEnd(liEl, liEl.childNodes.length);
       const trailingLiFrag = afterRange.extractContents();
-
-      const trailingSiblings: HTMLLIElement[] = [];
-      let sib = liEl.nextElementSibling;
-      while (sib) {
-        const next = sib.nextElementSibling;
-        if (sib.tagName === "LI") {
-          trailingSiblings.push(sib as HTMLLIElement);
-        }
-        sib = next;
-      }
-
-      const liHasContent =
-        Boolean(liEl.textContent?.replace(/\u200B/g, "").trim()) ||
-        Boolean(liEl.querySelector("img"));
-      if (!liHasContent) {
-        liEl.remove();
-      }
-
-      const insertAnchor = topBlock.nextSibling;
-      ed.insertBefore(imgWrapper, insertAnchor);
-
-      const trailingHasContent =
-        Boolean(trailingLiFrag.textContent?.replace(/\u200B/g, "").trim()) ||
-        Boolean(trailingLiFrag.querySelector("img"));
-      let contList: HTMLElement | null = null;
-      if (trailingHasContent || trailingSiblings.length > 0) {
-        contList = document.createElement(topBlock.tagName.toLowerCase());
-        if (topBlock.hasAttribute("data-task-list")) {
-          contList.setAttribute("data-task-list", "true");
-        }
-        if (trailingHasContent) {
-          const newLi = document.createElement("li");
-          newLi.appendChild(trailingLiFrag);
-          contList.appendChild(newLi);
-        }
-        for (const t of trailingSiblings) {
-          contList.appendChild(t);
-        }
-        ed.insertBefore(contList, insertAnchor);
-      }
-
-      if (!topBlock.querySelector("li")) {
-        topBlock.remove();
-      }
-
+      const contList = splitListBlockForImage(ed, topBlock, liEl, trailingLiFrag, imgWrapper);
       if (contList) {
         return { caretTarget: (contList.querySelector("li") as HTMLElement | null) ?? contList };
       }
@@ -1381,7 +1341,8 @@ export function RichNoteSurface({
   const undoStackRef = useRef<{ html: string; bookmark: CaretBookmark | null }[]>([]);
   const redoStackRef = useRef<{ html: string; bookmark: CaretBookmark | null }[]>([]);
   const lastUndoAtRef = useRef(0);
-  const beforeInputSnapRef = useRef<{ html: string; bookmark: CaretBookmark | null } | null>(null);
+  const lastCommittedHtmlRef = useRef("");
+  const beforeInputBookmarkRef = useRef<CaretBookmark | null>(null);
   const handledSpaceKeyDownRef = useRef(false);
   const contextMenuOpenRef = useRef(false);
   const forcePlainPasteRef = useRef(false);
@@ -1449,9 +1410,11 @@ export function RichNoteSurface({
     normalizeEmptyEditorOnMount(ed);
     normalizeEditorImageBlocks(ed);
     isInitializedRef.current = true;
+    const initialHtml = serializeContainerMediaHtml(ed);
+    lastCommittedHtmlRef.current = initialHtml;
     undoStackRef.current = [
       {
-        html: serializeContainerMediaHtml(ed),
+        html: initialHtml,
         bookmark: null,
       },
     ];
@@ -1467,7 +1430,7 @@ export function RichNoteSurface({
           requestAnimationFrame(() => updateSelectedImgPos(firstImg));
         }
       } else {
-        ed.focus();
+        ed.focus({ preventScroll: true });
         syncLiveMarkdownSyntax(ed);
       }
     }
@@ -1476,7 +1439,9 @@ export function RichNoteSurface({
 
   const handleInput = useCallback(() => {
     if (editorRef.current) {
-      onChangeRef.current(serializeContainerMediaHtml(editorRef.current));
+      const nextHtml = serializeContainerMediaHtml(editorRef.current);
+      lastCommittedHtmlRef.current = nextHtml;
+      onChangeRef.current(nextHtml);
       spellcheckControllerRef.current?.scheduleScan();
     }
   }, []);
@@ -1528,7 +1493,7 @@ export function RichNoteSurface({
         return;
       }
       const snap = explicit ?? {
-        html: serializeContainerMediaHtml(ed),
+        html: lastCommittedHtmlRef.current || serializeContainerMediaHtml(ed),
         bookmark: getCaretBookmark(ed),
       };
       const stack = undoStackRef.current;
@@ -1555,10 +1520,11 @@ export function RichNoteSurface({
     if (!prev || prev.html === currentHtml) return false;
 
     redoStackRef.current.push({ html: currentHtml, bookmark: currentBookmark });
+    lastUndoAtRef.current = 0;
     ed.innerHTML = prev.html;
     normalizeEditorImageBlocks(ed);
     void hydrateContainerMedia(ed);
-    ed.focus();
+    ed.focus({ preventScroll: true });
     if (!restoreCaretBookmark(ed, prev.bookmark)) {
       const r = document.createRange();
       r.selectNodeContents(ed);
@@ -1584,10 +1550,11 @@ export function RichNoteSurface({
       html: serializeContainerMediaHtml(ed),
       bookmark: getCaretBookmark(ed),
     });
+    lastUndoAtRef.current = 0;
     ed.innerHTML = next.html;
     normalizeEditorImageBlocks(ed);
     void hydrateContainerMedia(ed);
-    ed.focus();
+    ed.focus({ preventScroll: true });
     restoreCaretBookmark(ed, next.bookmark);
     syncLiveMarkdownSyntax(ed);
     setSelectedImg(null);
@@ -1757,7 +1724,7 @@ export function RichNoteSurface({
           ed.focus({ preventScroll: true });
           placeCaretAtStart(resolveFocusTarget(nextSib, "start"));
         } else if (ed.children.length === 0) {
-          ed.focus();
+          ed.focus({ preventScroll: true });
         } else {
           placeCaretInEditableBlockAtY(ed, ed.getBoundingClientRect().top);
         }
@@ -1901,23 +1868,28 @@ export function RichNoteSurface({
   const cutEditorRange = useCallback(
     (ed: HTMLDivElement, range: Range) => {
       captureUndoSnapshot(true);
-      range.deleteContents();
+      stripSyntaxBeforeExecCommand(ed);
+      const sel = window.getSelection();
+      const liveRange =
+        sel && sel.rangeCount > 0 && ed.contains(sel.getRangeAt(0).commonAncestorContainer)
+          ? sel.getRangeAt(0)
+          : range;
+      liveRange.deleteContents();
       ed.querySelectorAll(`[${NOTE_IMAGE_BLOCK_ATTR}="true"]`).forEach((block) => {
         if (!block.querySelector("img")) block.remove();
       });
-      range.collapse(true);
-      const sel = window.getSelection();
+      liveRange.collapse(true);
       sel?.removeAllRanges();
-      sel?.addRange(range);
+      sel?.addRange(liveRange);
       normalizeEmptyEditorOnMount(ed);
       if (
         ed.firstElementChild &&
-        (!ed.contains(range.startContainer) || range.startContainer === ed)
+        (!ed.contains(liveRange.startContainer) || liveRange.startContainer === ed)
       ) {
         const fallbackTarget =
-          (range.startContainer === ed
-            ? ((ed.childNodes[range.startOffset] as HTMLElement | null) ??
-              (ed.childNodes[range.startOffset - 1] as HTMLElement | null))
+          (liveRange.startContainer === ed
+            ? ((ed.childNodes[liveRange.startOffset] as HTMLElement | null) ??
+              (ed.childNodes[liveRange.startOffset - 1] as HTMLElement | null))
             : null) ?? (ed.firstElementChild as HTMLElement);
         if (!isImageBlockElement(fallbackTarget) && fallbackTarget.tagName !== "HR") {
           placeCaretAtStart(fallbackTarget);
@@ -1998,6 +1970,30 @@ export function RichNoteSurface({
     (ed: HTMLDivElement, rawPlainText: string) => {
       if (!rawPlainText) return;
       captureUndoSnapshot(true);
+      const normalizedNewlines = rawPlainText.replace(/\r\n?/g, "\n");
+      const selBefore = window.getSelection();
+      const rangeBefore = selBefore && selBefore.rangeCount > 0 ? selBefore.getRangeAt(0) : null;
+      const pre = rangeBefore ? isInsideTag(rangeBefore.startContainer, ed, ["pre"]) : null;
+      if (pre && rangeBefore && pre === isInsideTag(rangeBefore.endContainer, ed, ["pre"])) {
+        const codeEl = (pre.querySelector(":scope > code") || pre) as HTMLElement;
+        const workRange = rangeBefore.cloneRange();
+        if (!codeEl.contains(workRange.startContainer)) {
+          workRange.setStart(codeEl, 0);
+        }
+        if (!codeEl.contains(workRange.endContainer)) {
+          workRange.setEnd(codeEl, codeEl.childNodes.length);
+        }
+        workRange.deleteContents();
+        const tn = document.createTextNode(normalizedNewlines);
+        workRange.insertNode(tn);
+        syncCodeBlockEol(codeEl);
+        placeCaret(tn, normalizedNewlines.length);
+        syncLiveMarkdownSyntax(ed);
+        handleInput();
+        triggerWritingActivity();
+        return;
+      }
+
       stripSyntaxBeforeExecCommand(ed);
       const norm = normalizePasteSelectionRange(ed);
 
@@ -2209,25 +2205,37 @@ export function RichNoteSurface({
 
     if (ed && (e.ctrlKey || e.metaKey) && !e.altKey) {
       const lower = e.key.toLowerCase();
+      if (!(lower === "v" && e.shiftKey)) {
+        forcePlainPasteRef.current = false;
+      }
       if (lower === "a" && !e.shiftKey) {
         prefixRevealStateRef.current.selectAll = true;
         return;
       }
       if (lower === "z" && !e.shiftKey) {
-        if (performUndo()) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+        e.preventDefault();
+        e.stopPropagation();
+        performUndo();
         return;
       }
       if ((lower === "z" && e.shiftKey) || (lower === "y" && !e.shiftKey)) {
-        if (performRedo()) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+        e.preventDefault();
+        e.stopPropagation();
+        performRedo();
         return;
       }
+      const activeSel = window.getSelection();
+      const insidePre = Boolean(
+        activeSel &&
+        activeSel.rangeCount > 0 &&
+        isInsideTag(activeSel.getRangeAt(0).startContainer, ed, ["pre"]),
+      );
       if (lower === "l" && !e.shiftKey) {
+        if (insidePre) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         captureUndoSnapshot(true);
         if (toggleTaskListCommand(ed)) {
           e.preventDefault();
@@ -2238,6 +2246,11 @@ export function RichNoteSurface({
         return;
       }
       if (lower === "e" && !e.shiftKey) {
+        if (insidePre) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         captureUndoSnapshot(true);
         if (toggleInlineWrapperCommand(ed, "code")) {
           e.preventDefault();
@@ -2248,6 +2261,11 @@ export function RichNoteSurface({
         return;
       }
       if (lower === "h" && e.shiftKey) {
+        if (insidePre) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         captureUndoSnapshot(true);
         if (toggleInlineWrapperCommand(ed, "mark")) {
           e.preventDefault();
@@ -2258,8 +2276,14 @@ export function RichNoteSurface({
         return;
       }
       if ((lower === "x" || lower === "s") && e.shiftKey) {
+        if (insidePre) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         captureUndoSnapshot(true);
         if (toggleInlineWrapperCommand(ed, "s")) {
+          stripChromiumInlineArtifacts(ed, true);
           e.preventDefault();
           e.stopPropagation();
           handleInput();
@@ -2274,14 +2298,18 @@ export function RichNoteSurface({
       if ((lower === "b" || lower === "i") && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
+        if (insidePre) return;
         captureUndoSnapshot(true);
         stripSyntaxBeforeExecCommand(ed);
         document.execCommand(lower === "b" ? "bold" : "italic", false);
+        stripChromiumInlineArtifacts(ed, true);
         syncLiveMarkdownSyntax(ed);
         handleInput();
         triggerWritingActivity();
         return;
       }
+    } else if (!["Control", "Shift", "Alt", "Meta", "CapsLock"].includes(e.key)) {
+      forcePlainPasteRef.current = false;
     }
 
     if (!["Control", "Shift", "Alt", "Meta", "CapsLock"].includes(e.key)) {
@@ -2296,6 +2324,10 @@ export function RichNoteSurface({
         e.preventDefault();
         e.stopPropagation();
         handleInput();
+      } else if (toolbarPlacement === "floating") {
+        // Keep focus trapped inside the active Canvas note card on Tab instead of escaping to canvas chrome.
+        e.preventDefault();
+        e.stopPropagation();
       }
       return;
     }
@@ -2311,7 +2343,7 @@ export function RichNoteSurface({
 
     if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
       const snapBefore = {
-        html: serializeContainerMediaHtml(ed),
+        html: lastCommittedHtmlRef.current || serializeContainerMediaHtml(ed),
         bookmark: getCaretBookmark(ed),
       };
       if (handleMarkdownDelimiterBackspace(ed)) {
@@ -2323,13 +2355,14 @@ export function RichNoteSurface({
       }
       const boundaryImg = resolveImageBoundaryBeforeBackspace(ed);
       if (boundaryImg) {
+        captureUndoSnapshot(true, snapBefore);
         e.preventDefault();
         e.stopPropagation();
         selectImageElement(boundaryImg);
         handleInput();
         return;
       }
-      captureUndoSnapshot(true);
+      captureUndoSnapshot(true, snapBefore);
       if (applyMarkdownOnBackspace(ed)) {
         e.preventDefault();
         handleInput();
@@ -2386,6 +2419,15 @@ export function RichNoteSurface({
         e.stopPropagation();
         return;
       }
+      if (
+        (e.key === "ArrowDown" || e.key === "ArrowRight") &&
+        resolveArrowOutOfCodeBlock(ed, e.key)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleInput();
+        return;
+      }
       const targetImg = resolveArrowIntoImageBlock(ed, e.key);
       if (targetImg) {
         e.preventDefault();
@@ -2414,7 +2456,7 @@ export function RichNoteSurface({
       ["(", ")", "[", "]", '"', "`", "*", "_", "~", "="].includes(e.key)
     ) {
       const snapBefore = {
-        html: serializeContainerMediaHtml(ed),
+        html: lastCommittedHtmlRef.current || serializeContainerMediaHtml(ed),
         bookmark: getCaretBookmark(ed),
       };
       if (handleMarkdownDelimiterKeyDown(ed, e.key)) {
@@ -2447,10 +2489,24 @@ export function RichNoteSurface({
     forcePlainPasteRef.current = false;
     triggerWritingActivity();
 
+    const ed = editorRef.current;
+    const rawPlainText = e.clipboardData?.getData("text/plain") ?? "";
+    const sel = window.getSelection();
+    const insidePre = Boolean(
+      ed && sel && sel.rangeCount > 0 && isInsideTag(sel.getRangeAt(0).startContainer, ed, ["pre"]),
+    );
+
+    if (insidePre && ed) {
+      e.preventDefault();
+      if (rawPlainText) {
+        insertPlainTextIntoEditor(ed, rawPlainText);
+      }
+      return;
+    }
+
     if (!forcePlain) {
-      const ed = editorRef.current;
       const rawHtml = e.clipboardData?.getData("text/html") ?? "";
-      const plain = e.clipboardData?.getData("text/plain")?.trim() ?? "";
+      const plain = rawPlainText.trim();
       const pastedImageFiles = extractImageFilesFromDataTransfer(e.clipboardData);
       const hasDirectGifFile = pastedImageFiles.some((file) => isGifFile(file));
       const shouldTryHtmlImages =
@@ -2473,6 +2529,18 @@ export function RichNoteSurface({
           } catch (err: unknown) {
             toast.error(err instanceof Error ? err.message : "Failed to paste image.");
           }
+          return;
+        }
+        // Fallback so non-image HTML/text isn't silently dropped if a remote GIF/vault check didn't match.
+        if (ed && rawHtml) {
+          const cleanHtml = sanitizeClipboardHtml(rawHtml);
+          if (cleanHtml) {
+            insertCleanHtmlIntoEditor(ed, cleanHtml);
+            return;
+          }
+        }
+        if (ed && rawPlainText) {
+          insertPlainTextIntoEditor(ed, rawPlainText);
         }
         return;
       }
@@ -2488,10 +2556,9 @@ export function RichNoteSurface({
       }
 
       if (ed && plain && /^https?:\/\/\S+$/i.test(plain)) {
-        const sel = window.getSelection();
         if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed) {
           const snapBefore = {
-            html: serializeContainerMediaHtml(ed),
+            html: lastCommittedHtmlRef.current || serializeContainerMediaHtml(ed),
             bookmark: getCaretBookmark(ed),
           };
           if (wrapSelectionAsLink(ed, plain)) {
@@ -2511,15 +2578,19 @@ export function RichNoteSurface({
           return;
         }
       }
+
+      if (ed && rawPlainText) {
+        e.preventDefault();
+        insertPlainTextIntoEditor(ed, rawPlainText);
+        return;
+      }
       captureUndoSnapshot(true);
       return;
     }
 
-    const ed = editorRef.current;
-    const plainText = e.clipboardData?.getData("text/plain") ?? "";
     e.preventDefault();
-    if (!ed || !plainText) return;
-    insertPlainTextIntoEditor(ed, plainText);
+    if (!ed || !rawPlainText) return;
+    insertPlainTextIntoEditor(ed, rawPlainText);
   };
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
@@ -2804,11 +2875,21 @@ export function RichNoteSurface({
 
   const execCmd = (cmd: string) => {
     const ed = editorRef.current;
+    if (ed) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && isInsideTag(sel.getRangeAt(0).startContainer, ed, ["pre"])) {
+        return;
+      }
+    }
     captureUndoSnapshot(true);
     if (ed) stripSyntaxBeforeExecCommand(ed);
     document.execCommand(cmd, false);
     if (ed) {
       stripChromiumInlineArtifacts(ed, true);
+      if (cmd === "insertUnorderedList" || cmd === "insertOrderedList") {
+        unwrapParagraphsInListItems(ed);
+        normalizeListStructure(ed, { preserveSelection: true, mergeAdjacent: true });
+      }
       syncLiveMarkdownSyntax(ed);
     }
     handleInput();
@@ -2828,6 +2909,14 @@ export function RichNoteSurface({
     >
       <div
         onPointerDown={isFloatingToolbar ? (e) => e.stopPropagation() : undefined}
+        style={
+          isFloatingToolbar
+            ? {
+                transform: "scale(calc(1 / var(--canvas-zoom, 1)))",
+                transformOrigin: "bottom left",
+              }
+            : undefined
+        }
         className={cn(
           "flex items-center gap-0.5",
           isFloatingToolbar
@@ -3239,10 +3328,7 @@ export function RichNoteSurface({
           onBeforeInput={() => {
             const ed = editorRef.current;
             if (ed) {
-              beforeInputSnapRef.current = {
-                html: serializeContainerMediaHtml(ed),
-                bookmark: getCaretBookmark(ed),
-              };
+              beforeInputBookmarkRef.current = getCaretBookmark(ed);
             }
           }}
           onInput={(e) => {
@@ -3260,6 +3346,21 @@ export function RichNoteSurface({
             handledSpaceKeyDownRef.current = false;
 
             if (ed && !isComposing) {
+              // Strip phantom `\u200B` anchor chars once real text is typed into the same text node.
+              const activeSel = window.getSelection();
+              if (activeSel && activeSel.rangeCount > 0 && activeSel.isCollapsed) {
+                const r = activeSel.getRangeAt(0);
+                if (r.startContainer.nodeType === Node.TEXT_NODE) {
+                  const tn = r.startContainer as Text;
+                  const val = tn.nodeValue || "";
+                  if (val.includes("\u200B") && stripZeroWidth(val).length > 0) {
+                    const beforeCleanLen = stripZeroWidth(val.slice(0, r.startOffset)).length;
+                    tn.nodeValue = stripZeroWidth(val);
+                    placeCaret(tn, beforeCleanLen);
+                  }
+                }
+              }
+
               syncImageTailParagraphs(ed);
               const imgs = Array.from(ed.querySelectorAll("img"));
               const hasLooseImg = imgs.some(
@@ -3289,24 +3390,34 @@ export function RichNoteSurface({
                     nextR.collapse(true);
                     sel.removeAllRanges();
                     sel.addRange(nextR);
-                    unwrapEmptyInlinePairOnSpace(ed);
+                    const unwrapped = unwrapEmptyInlinePairOnSpace(ed);
                     if (applyMarkdownOnSpace(ed)) {
-                      if (beforeInputSnapRef.current) {
-                        captureUndoSnapshot(true, beforeInputSnapRef.current);
-                      }
-                      beforeInputSnapRef.current = null;
+                      captureUndoSnapshot(true, {
+                        html: lastCommittedHtmlRef.current,
+                        bookmark: beforeInputBookmarkRef.current,
+                      });
+                      beforeInputBookmarkRef.current = null;
                       handleInput();
                       triggerWritingActivity();
                       return;
                     }
-                    // Restore space if no block trigger matched
-                    const curVal = tn.nodeValue || "";
-                    tn.nodeValue = curVal.slice(0, off - 1) + " " + curVal.slice(off - 1);
-                    const restoreR = document.createRange();
-                    restoreR.setStart(tn, off);
-                    restoreR.collapse(true);
-                    sel.removeAllRanges();
-                    sel.addRange(restoreR);
+                    // Restore space if no block trigger matched (re-reading active text node if unwrapped).
+                    const restoreTarget =
+                      !unwrapped && tn.isConnected
+                        ? { node: tn, offset: off - 1 }
+                        : sel.rangeCount > 0 &&
+                            sel.getRangeAt(0).startContainer.nodeType === Node.TEXT_NODE
+                          ? {
+                              node: sel.getRangeAt(0).startContainer as Text,
+                              offset: sel.getRangeAt(0).startOffset,
+                            }
+                          : null;
+                    if (restoreTarget) {
+                      const curVal = restoreTarget.node.nodeValue || "";
+                      const ins = restoreTarget.offset;
+                      restoreTarget.node.nodeValue = curVal.slice(0, ins) + " " + curVal.slice(ins);
+                      placeCaret(restoreTarget.node, ins + 1);
+                    }
                   }
                 }
               }
@@ -3314,12 +3425,15 @@ export function RichNoteSurface({
               prefixRevealStateRef.current.selectAll = false;
               prefixRevealStateRef.current.forcedBlocks.clear();
               reconcileActiveMarkdownSyntax(ed);
-              if (applyInlineMarkdownAtCaret(ed) && beforeInputSnapRef.current) {
-                captureUndoSnapshot(true, beforeInputSnapRef.current);
+              if (applyInlineMarkdownAtCaret(ed)) {
+                captureUndoSnapshot(true, {
+                  html: lastCommittedHtmlRef.current,
+                  bookmark: beforeInputBookmarkRef.current,
+                });
               }
               syncLiveMarkdownSyntax(ed);
             }
-            beforeInputSnapRef.current = null;
+            beforeInputBookmarkRef.current = null;
             handleInput();
             triggerWritingActivity();
           }}
@@ -3466,6 +3580,7 @@ export function RichNoteSurface({
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3479,6 +3594,7 @@ export function RichNoteSurface({
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3494,6 +3610,7 @@ export function RichNoteSurface({
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3520,6 +3637,7 @@ export function RichNoteSurface({
 
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();

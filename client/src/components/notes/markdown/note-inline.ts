@@ -12,6 +12,7 @@ import {
   getTextWithoutArtifacts,
   hasOwnInlineContent,
   hasVisibleContent,
+  isBlockVisuallyRtl,
   isInsideMarkdownSyntax,
   isInsideTag,
   placeCaret,
@@ -379,11 +380,16 @@ function selectInlineContent(sel: Selection, inlineEl: HTMLElement): void {
 export function wrapSelectionWithDelimiter(editor: HTMLElement, key: string): boolean {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return false;
-  const range = sel.getRangeAt(0);
+  let range = sel.getRangeAt(0);
   if (range.collapsed || !editor.contains(range.commonAncestorContainer)) return false;
   if (isInsideTag(range.commonAncestorContainer, editor, ["pre", "code"])) return false;
 
-  const selectedText = range.toString();
+  // Never collapse multi-block selections into a single inline element.
+  const startBlock = getClosestBlock(range.startContainer, editor);
+  const endBlock = getClosestBlock(range.endContainer, editor);
+  if (startBlock !== endBlock) return false;
+
+  const selectedText = getTextWithoutArtifacts(range.cloneContents());
   if (!selectedText) return false;
 
   // 1. Pressing `*` or `_` a second time (`**` / `__`) on a selection already inside `<em>`
@@ -448,6 +454,14 @@ export function wrapSelectionWithDelimiter(editor: HTMLElement, key: string): bo
     }
   }
 
+  // Strip active live syntax before wrapping so `[data-md-syntax]` spans are never baked into content.
+  stripSyntaxBeforeExecCommand(editor);
+  if (sel.rangeCount === 0) return false;
+  range = sel.getRangeAt(0);
+  if (range.collapsed) return false;
+  const cleanText = getTextWithoutArtifacts(range.cloneContents());
+  if (!cleanText) return false;
+
   // 3. Single-char live inline wrappers (`` ` ``, `*`, `_`).
   if (key === "`" || key === "*" || key === "_") {
     const tag = key === "`" ? "code" : "em";
@@ -455,18 +469,25 @@ export function wrapSelectionWithDelimiter(editor: HTMLElement, key: string): bo
     const el = document.createElement(tag);
     el.setAttribute(MD_ACTIVE_ATTR, "true");
     const openSpan = createSyntaxSpan("open", delimiter);
-    const contentNode = document.createTextNode(selectedText);
     const closeSpan = createSyntaxSpan("close", delimiter);
     el.appendChild(openSpan);
-    el.appendChild(contentNode);
-    el.appendChild(closeSpan);
-    range.deleteContents();
-    range.insertNode(el);
-
-    const nextRange = document.createRange();
-    nextRange.selectNodeContents(contentNode);
-    sel.removeAllRanges();
-    sel.addRange(nextRange);
+    if (tag === "code") {
+      const contentNode = document.createTextNode(cleanText);
+      el.appendChild(contentNode);
+      el.appendChild(closeSpan);
+      range.deleteContents();
+      range.insertNode(el);
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(contentNode);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    } else {
+      const extracted = range.extractContents();
+      el.appendChild(extracted);
+      el.appendChild(closeSpan);
+      range.insertNode(el);
+      selectInlineContent(sel, el);
+    }
     syncLiveMarkdownSyntax(editor);
     return true;
   }
@@ -475,15 +496,41 @@ export function wrapSelectionWithDelimiter(editor: HTMLElement, key: string): bo
   const pair = SELECTION_WRAP_DELIMITERS[key];
   if (!pair) return false;
 
-  const wrappedNode = document.createTextNode(`${pair[0]}${selectedText}${pair[1]}`);
+  const wrappedNode = document.createTextNode(`${pair[0]}${cleanText}${pair[1]}`);
   range.deleteContents();
   range.insertNode(wrappedNode);
   const nextRange = document.createRange();
   nextRange.setStart(wrappedNode, pair[0].length);
-  nextRange.setEnd(wrappedNode, pair[0].length + selectedText.length);
+  nextRange.setEnd(wrappedNode, pair[0].length + cleanText.length);
   sel.removeAllRanges();
   sel.addRange(nextRange);
   return true;
+}
+
+function isOnEmptyLineForBlockTrigger(inlineEl: HTMLElement, editor: HTMLElement): boolean {
+  const container = getClosestBlock(inlineEl, editor) || editor;
+  if (container !== editor && !["p", "div"].includes(container.tagName.toLowerCase())) {
+    return false;
+  }
+  const hasVisibleLineSibling = (start: Node | null, dir: "prev" | "next"): boolean => {
+    let sib = start;
+    while (sib) {
+      if (sib.nodeType === Node.ELEMENT_NODE) {
+        const el = sib as HTMLElement;
+        if (el.tagName === "BR") return false;
+        if (BLOCK_TAG_SET.has(el.tagName.toLowerCase())) return false;
+        if (el.tagName === "IMG" || getTextWithoutArtifacts(el).length > 0) return true;
+      } else if (sib.nodeType === Node.TEXT_NODE) {
+        if (stripZeroWidth(sib.nodeValue || "").length > 0) return true;
+      }
+      sib = dir === "prev" ? sib.previousSibling : sib.nextSibling;
+    }
+    return false;
+  };
+  return (
+    !hasVisibleLineSibling(inlineEl.previousSibling, "prev") &&
+    !hasVisibleLineSibling(inlineEl.nextSibling, "next")
+  );
 }
 
 /**
@@ -505,8 +552,13 @@ export function handleMarkdownDelimiterKeyDown(editor: HTMLElement, key: string)
 
   if (isInsideTag(range.startContainer, editor, ["pre"])) return false;
 
-  // 1. Overtyping closing bracket/quote characters (`)`, `]`, `"`).
-  if (CLOSING_PLAIN_PAIR_CHARS.has(key) && range.startContainer.nodeType === Node.TEXT_NODE) {
+  // 1. Overtyping closing bracket/quote characters (`)`, `]`, `"`) outside inline `<code>` and syntax spans.
+  if (
+    CLOSING_PLAIN_PAIR_CHARS.has(key) &&
+    range.startContainer.nodeType === Node.TEXT_NODE &&
+    !isInsideTag(range.startContainer, editor, ["code"]) &&
+    !isInsideMarkdownSyntax(range.startContainer, editor)
+  ) {
     const tn = range.startContainer as Text;
     const val = tn.nodeValue || "";
     const off = range.startOffset;
@@ -544,13 +596,7 @@ export function handleMarkdownDelimiterKeyDown(editor: HTMLElement, key: string)
       }
 
       if ((tag === "strong" || tag === "b") && (key === "*" || key === "_") && innerEmpty) {
-        const block = getClosestBlock(inlineEl, editor);
-        if (
-          block &&
-          ["p", "div"].includes(block.tagName.toLowerCase()) &&
-          getTextWithoutArtifacts(block).length === 0 &&
-          block.querySelectorAll("img").length === 0
-        ) {
+        if (isOnEmptyLineForBlockTrigger(inlineEl, editor)) {
           const tn = document.createTextNode(`${key}${key}${key}`);
           inlineEl.replaceWith(tn);
           placeCaret(tn, 3);
@@ -560,13 +606,7 @@ export function handleMarkdownDelimiterKeyDown(editor: HTMLElement, key: string)
       }
 
       if (tag === "code" && key === "`" && innerEmpty) {
-        const block = getClosestBlock(inlineEl, editor);
-        if (
-          block &&
-          ["p", "div"].includes(block.tagName.toLowerCase()) &&
-          getTextWithoutArtifacts(block).length === 0 &&
-          block.querySelectorAll("img").length === 0
-        ) {
+        if (isOnEmptyLineForBlockTrigger(inlineEl, editor)) {
           const tn = document.createTextNode("``");
           inlineEl.replaceWith(tn);
           placeCaret(tn, 2);
@@ -646,12 +686,18 @@ export function handleMarkdownDelimiterKeyDown(editor: HTMLElement, key: string)
       const tn = range.startContainer as Text;
       const off = range.startOffset;
       const val = tn.nodeValue || "";
+      let firstKeyIdx = off - 1;
+      while (firstKeyIdx >= 0 && val[firstKeyIdx] === "\u200B") {
+        firstKeyIdx -= 1;
+      }
+      if (firstKeyIdx < 0 || val[firstKeyIdx] !== key) return false;
+
       const tag = key === "~" ? "s" : "mark";
       const delim = `${key}${key}`;
 
-      tn.nodeValue = val.slice(0, off - 1) + val.slice(off);
+      tn.nodeValue = val.slice(0, firstKeyIdx) + val.slice(off);
       const nextR = document.createRange();
-      nextR.setStart(tn, off - 1);
+      nextR.setStart(tn, firstKeyIdx);
       nextR.collapse(true);
       sel.removeAllRanges();
       sel.addRange(nextR);
@@ -700,9 +746,10 @@ export function unwrapEmptyInlinePairOnSpace(editor: HTMLElement): boolean {
   const rule = INLINE_LIVE_RULES[tag];
   if (!rule) return false;
 
-  const tn = document.createTextNode(rule.delimiter);
+  const openText = getDirectSyntaxChild(overtype.inlineEl, "open")?.textContent || rule.delimiter;
+  const tn = document.createTextNode(openText);
   overtype.inlineEl.replaceWith(tn);
-  placeCaret(tn, rule.delimiter.length);
+  placeCaret(tn, openText.length);
   return true;
 }
 
@@ -735,24 +782,30 @@ export function handleMarkdownDelimiterBackspace(editor: HTMLElement): boolean {
     }
   }
 
-  // 2. Trailing zero-width exit anchor right after an inline mark -> step into closing delimiter.
+  // 2. Caret immediately after an inline mark (either in a `\u200B` exit anchor or at offset 0 of normal text) -> step into closing delimiter.
   if (range.startContainer.nodeType === Node.TEXT_NODE) {
     const tn = range.startContainer as Text;
-    if ((tn.nodeValue || "") === "\u200B" && range.startOffset === 1) {
-      const prev = tn.previousSibling;
+    const val = tn.nodeValue || "";
+    const off = range.startOffset;
+    if (stripZeroWidth(val.slice(0, off)) === "") {
+      const prev = getAdjacentContentSibling(tn, "prev", true);
       if (
         prev &&
         prev.nodeType === Node.ELEMENT_NODE &&
         INLINE_MARK_TAGS.has((prev as HTMLElement).tagName.toLowerCase())
       ) {
         const prevInline = prev as HTMLElement;
-        tn.remove();
+        if (stripZeroWidth(val) === "") {
+          tn.remove();
+        } else if (off > 0) {
+          tn.nodeValue = val.slice(off);
+        }
         activateInlineElement(prevInline, null);
         const closeSpan = getDirectSyntaxChild(prevInline, "close");
         const lastText = closeSpan ? getLastDescendantTextNode(closeSpan) : null;
         if (lastText && (lastText.nodeValue || "").length > 0) {
-          const val = lastText.nodeValue || "";
-          lastText.nodeValue = val.slice(0, -1);
+          const closeVal = lastText.nodeValue || "";
+          lastText.nodeValue = closeVal.slice(0, -1);
           placeCaret(lastText, lastText.nodeValue.length);
           reconcileActiveMarkdownSyntax(editor);
           syncLiveMarkdownSyntax(editor);
@@ -891,6 +944,12 @@ export function toggleInlineWrapperCommand(
   editor: HTMLElement,
   tagName: "code" | "mark" | "s",
 ): boolean {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return false;
+  let range = sel.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return false;
+  if (isInsideTag(range.commonAncestorContainer, editor, ["pre"])) return false;
+
   if (tagName === "s") {
     stripSyntaxBeforeExecCommand(editor);
     document.execCommand("strikeThrough", false);
@@ -898,36 +957,50 @@ export function toggleInlineWrapperCommand(
     return true;
   }
 
-  const sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0) return false;
-  const range = sel.getRangeAt(0);
-  if (!editor.contains(range.commonAncestorContainer)) return false;
-
   const existing = isInsideTag(range.commonAncestorContainer, editor, [tagName]);
-  if (existing) {
+  if (existing && existing.parentNode) {
     existing.querySelectorAll(`:scope > [${MD_SYNTAX_ATTR}]`).forEach((s) => s.remove());
-    const text = stripZeroWidth(existing.textContent || "");
-    const tn = document.createTextNode(text);
-    existing.parentNode?.replaceChild(tn, existing);
-    const nextRange = document.createRange();
-    nextRange.setStart(tn, 0);
-    nextRange.setEnd(tn, text.length);
-    sel.removeAllRanges();
-    sel.addRange(nextRange);
+    const parent = existing.parentNode;
+    const movedNodes = Array.from(existing.childNodes);
+    for (const child of movedNodes) {
+      parent.insertBefore(child, existing);
+    }
+    existing.remove();
+    if (movedNodes.length > 0) {
+      const nextRange = document.createRange();
+      nextRange.setStartBefore(movedNodes[0]!);
+      nextRange.setEndAfter(movedNodes[movedNodes.length - 1]!);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
     syncLiveMarkdownSyntax(editor);
     return true;
   }
 
   if (range.collapsed) return false;
-  if (isInsideTag(range.commonAncestorContainer, editor, ["pre"])) return false;
+  if (
+    getClosestBlock(range.startContainer, editor) !== getClosestBlock(range.endContainer, editor)
+  ) {
+    return false;
+  }
 
-  const selectedText = range.toString();
-  if (!selectedText) return false;
+  stripSyntaxBeforeExecCommand(editor);
+  if (sel.rangeCount === 0) return false;
+  range = sel.getRangeAt(0);
+  if (range.collapsed) return false;
+
+  const cleanText = getTextWithoutArtifacts(range.cloneContents());
+  if (!cleanText) return false;
 
   const el = document.createElement(tagName);
-  el.textContent = selectedText;
-  range.deleteContents();
-  range.insertNode(el);
+  if (tagName === "code") {
+    el.textContent = cleanText;
+    range.deleteContents();
+    range.insertNode(el);
+  } else {
+    el.appendChild(range.extractContents());
+    range.insertNode(el);
+  }
   const nextRange = document.createRange();
   nextRange.selectNodeContents(el);
   sel.removeAllRanges();
@@ -958,10 +1031,21 @@ export function wrapSelectionAsLink(editor: HTMLElement, rawUrl: string): boolea
   if (!safeHref) return false;
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return false;
-  const range = sel.getRangeAt(0);
+  let range = sel.getRangeAt(0);
   if (range.collapsed || !editor.contains(range.commonAncestorContainer)) return false;
+  if (isInsideTag(range.commonAncestorContainer, editor, ["pre"])) return false;
+  if (
+    getClosestBlock(range.startContainer, editor) !== getClosestBlock(range.endContainer, editor)
+  ) {
+    return false;
+  }
 
-  const label = range.toString().trim();
+  stripSyntaxBeforeExecCommand(editor);
+  if (sel.rangeCount === 0) return false;
+  range = sel.getRangeAt(0);
+  if (range.collapsed) return false;
+
+  const label = getTextWithoutArtifacts(range.cloneContents()).trim();
   if (!label) return false;
 
   const a = document.createElement("a");
@@ -1055,9 +1139,16 @@ function findOuterInlineAtEdge(
   return outer;
 }
 
-function getAdjacentContentSibling(node: Node, direction: "prev" | "next"): Node | null {
+function getAdjacentContentSibling(
+  node: Node,
+  direction: "prev" | "next",
+  skipZeroWidth = false,
+): Node | null {
   let curr = direction === "next" ? node.nextSibling : node.previousSibling;
-  while (curr && curr.nodeType === Node.TEXT_NODE && (curr.nodeValue || "").length === 0) {
+  while (curr && curr.nodeType === Node.TEXT_NODE) {
+    const val = curr.nodeValue || "";
+    const empty = skipZeroWidth ? stripZeroWidth(val).length === 0 : val.length === 0;
+    if (!empty) break;
     curr = direction === "next" ? curr.nextSibling : curr.previousSibling;
   }
   return curr;
@@ -1254,7 +1345,7 @@ function stepAcrossSyntaxEdgeToContent(
 function resolveArrowInsideInline(
   editor: HTMLElement,
   range: Range,
-  key: "ArrowLeft" | "ArrowRight",
+  logicalForward: boolean,
 ): boolean {
   let curr: Node | null = range.startContainer;
   while (curr && curr !== editor) {
@@ -1273,7 +1364,7 @@ function resolveArrowInsideInline(
     const openSpan = getDirectSyntaxChild(el, "open");
     const closeSpan = getDirectSyntaxChild(el, "close");
 
-    if (key === "ArrowRight") {
+    if (logicalForward) {
       if (closeSpan?.contains(range.startContainer)) {
         const closeLen = getLogicalTextLength(closeSpan);
         const pos = getLogicalCaretOffsetInNode(closeSpan, range.startContainer, range.startOffset);
@@ -1343,7 +1434,7 @@ function resolveArrowInsideInline(
 /**
  * Obsidian-style inline formatting navigation:
  * - ArrowRight / ArrowLeft steps character-by-character through revealed syntax delimiters (`==`, `**`, `*`, `~~`, `` ` ``, `[text](url)`), hiding markers immediately once exited.
- * - Entering from adjacent text or `\u200B` anchors steps cleanly into the delimiter without skipping characters or creating phantom stops.
+ * - Respects RTL block direction (swapping visual left/right to logical forward/backward while keeping isolated LTR `<code>` intuitive).
  */
 export function resolveInlineBoundaryOnArrow(
   editor: HTMLElement,
@@ -1353,13 +1444,17 @@ export function resolveInlineBoundaryOnArrow(
   if (!range) return false;
   if (isInsideTag(range.startContainer, editor, ["pre"])) return false;
 
-  if (resolveArrowInsideInline(editor, range, key)) {
+  const block = getClosestBlock(range.startContainer, editor);
+  const insideInlineCode = Boolean(isInsideTag(range.startContainer, editor, ["code"]));
+  const isRtl = !insideInlineCode && isBlockVisuallyRtl(block, editor);
+  const isRight = isRtl ? key === "ArrowLeft" : key === "ArrowRight";
+
+  if (resolveArrowInsideInline(editor, range, isRight)) {
     return true;
   }
 
   const node = range.startContainer;
   const offset = range.startOffset;
-  const isRight = key === "ArrowRight";
 
   if (node.nodeType === Node.TEXT_NODE) {
     const tn = node as Text;
@@ -1368,7 +1463,7 @@ export function resolveInlineBoundaryOnArrow(
     if (isRight) {
       while (scan < val.length && val[scan] === "\u200B") scan += 1;
       if (scan === val.length) {
-        const next = getAdjacentContentSibling(tn, "next");
+        const next = getAdjacentContentSibling(tn, "next", true);
         if (
           next &&
           next.nodeType === Node.ELEMENT_NODE &&
@@ -1395,7 +1490,7 @@ export function resolveInlineBoundaryOnArrow(
 
     while (scan > 0 && val[scan - 1] === "\u200B") scan -= 1;
     if (scan === 0) {
-      const prev = getAdjacentContentSibling(tn, "prev");
+      const prev = getAdjacentContentSibling(tn, "prev", true);
       if (
         prev &&
         prev.nodeType === Node.ELEMENT_NODE &&
@@ -1489,8 +1584,7 @@ export function exitInlineMarkOnClick(editor: HTMLElement, clientX: number): boo
     }
     if (atLineStart) {
       const rect = outerLeft.getBoundingClientRect();
-      const isRtl =
-        typeof window !== "undefined" && window.getComputedStyle(outerLeft).direction === "rtl";
+      const isRtl = isBlockVisuallyRtl(block, editor);
       const outsideStart = rect.width > 0 && (isRtl ? clientX >= rect.right : clientX <= rect.left);
       if (outsideStart) {
         const moved = moveCaretBeforeInline(outerLeft);
@@ -1514,8 +1608,7 @@ export function exitInlineMarkOnClick(editor: HTMLElement, clientX: number): boo
   }
 
   const rect = outerRight.getBoundingClientRect();
-  const isRtl =
-    typeof window !== "undefined" && window.getComputedStyle(outerRight).direction === "rtl";
+  const isRtl = isBlockVisuallyRtl(block, editor);
   const outsideEnd = rect.width > 0 && (isRtl ? clientX < rect.left - 1 : clientX > rect.right + 1);
   if (outsideEnd) {
     const moved = moveCaretAfterInline(outerRight);

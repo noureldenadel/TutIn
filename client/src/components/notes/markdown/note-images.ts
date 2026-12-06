@@ -6,7 +6,6 @@ import {
   applyImageBlockAlignment,
   getClosestBlock,
   getCollapsedSelectionRange,
-  getEditableScope,
   getTextWithoutArtifacts,
   getTopLevelBlock,
   getTopLevelBoundarySibling,
@@ -98,6 +97,58 @@ function isInlineRootNode(node: Node): boolean {
   return el.tagName === "BR" || INLINE_WRAPPER_TAGS.has(el.tagName.toLowerCase());
 }
 
+export function splitListBlockForImage(
+  editor: HTMLElement,
+  topBlock: HTMLElement,
+  liEl: HTMLLIElement,
+  trailingLiFrag: DocumentFragment,
+  imgWrapper: HTMLElement,
+): HTMLElement | null {
+  const trailingSiblings: HTMLLIElement[] = [];
+  let sib = liEl.nextElementSibling;
+  while (sib) {
+    const next = sib.nextElementSibling;
+    if (sib.tagName === "LI") {
+      trailingSiblings.push(sib as HTMLLIElement);
+    }
+    sib = next;
+  }
+
+  const anchor = topBlock.nextSibling;
+  editor.insertBefore(imgWrapper, anchor);
+
+  let contList: HTMLElement | null = null;
+  const trailingHasContent = hasVisibleFragmentContent(trailingLiFrag);
+  if (trailingHasContent || trailingSiblings.length > 0) {
+    contList = document.createElement(topBlock.tagName.toLowerCase());
+    if (topBlock.hasAttribute("data-task-list")) {
+      contList.setAttribute("data-task-list", "true");
+    }
+    if (trailingHasContent) {
+      if (topBlock.hasAttribute("data-task-list")) {
+        contList.appendChild(createTaskListItem(false, trailingLiFrag));
+      } else {
+        const newLi = document.createElement("li");
+        newLi.appendChild(trailingLiFrag);
+        normalizeEmptyBreak(newLi);
+        contList.appendChild(newLi);
+      }
+    }
+    for (const t of trailingSiblings) {
+      contList.appendChild(t);
+    }
+    editor.insertBefore(contList, anchor);
+  }
+
+  if (!hasVisibleContent(liEl)) {
+    liEl.remove();
+  }
+  if (!topBlock.querySelector("li")) {
+    topBlock.remove();
+  }
+  return contList;
+}
+
 export function normalizeEditorImageBlocks(editor: HTMLElement): boolean {
   let mutated = false;
 
@@ -165,50 +216,8 @@ export function normalizeEditorImageBlocks(editor: HTMLElement): boolean {
         afterRange.setStartAfter(pivot);
         afterRange.setEnd(li, li.childNodes.length);
         const trailingLiFrag = afterRange.extractContents();
-
-        const trailingSiblings: HTMLLIElement[] = [];
-        let sib = li.nextElementSibling;
-        while (sib) {
-          const next = sib.nextElementSibling;
-          if (sib.tagName === "LI") {
-            trailingSiblings.push(sib as HTMLLIElement);
-          }
-          sib = next;
-        }
-
         pivot.remove();
-        const atom = createImageAtomBlock(img);
-        const anchor = topBlock.nextSibling;
-        editor.insertBefore(atom, anchor);
-
-        const trailingHasContent = hasVisibleFragmentContent(trailingLiFrag);
-        if (trailingHasContent || trailingSiblings.length > 0) {
-          const contList = document.createElement(topBlock.tagName.toLowerCase());
-          if (topBlock.hasAttribute("data-task-list")) {
-            contList.setAttribute("data-task-list", "true");
-          }
-          if (trailingHasContent) {
-            if (topBlock.hasAttribute("data-task-list")) {
-              contList.appendChild(createTaskListItem(false, trailingLiFrag));
-            } else {
-              const newLi = document.createElement("li");
-              newLi.appendChild(trailingLiFrag);
-              normalizeEmptyBreak(newLi);
-              contList.appendChild(newLi);
-            }
-          }
-          for (const t of trailingSiblings) {
-            contList.appendChild(t);
-          }
-          editor.insertBefore(contList, anchor);
-        }
-
-        if (!hasVisibleContent(li)) {
-          li.remove();
-        }
-        if (!topBlock.querySelector("li")) {
-          topBlock.remove();
-        }
+        splitListBlockForImage(editor, topBlock, li, trailingLiFrag, createImageAtomBlock(img));
         mutated = true;
         continue;
       }

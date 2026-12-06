@@ -1,4 +1,5 @@
 import express from 'express'
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { getAll, getOne, run, transaction, getDataDir } from '../database.js'
@@ -477,6 +478,16 @@ export function recalculateCourseProgress(courseId, dbMode = null) {
     )
     if (!course) {
         return { completedVideos: 0, totalVideos: 0, totalDuration: 0, completionPercentage: 0 }
+    }
+
+    // External-link courses manage summary counts manually; external-lesson video rows only anchor notes/canvas.
+    if (course.source_type === 'external-link') {
+        return {
+            completedVideos: course.completed_videos || 0,
+            totalVideos: course.total_videos || 0,
+            totalDuration: course.total_duration || 0,
+            completionPercentage: course.completion_percentage || 0
+        }
     }
 
     let mode = dbMode
@@ -1026,6 +1037,120 @@ router.put('/:id', (req, res) => {
         syncCourseVaultMetadata(id)
 
         res.json({ success: true })
+    } catch (err) {
+        res.status(500).json({ error: err.message })
+    }
+})
+
+// POST /api/courses/:id/external-lesson
+// Find or create a lightweight video lesson row for an external course URL so notes & Canvas stay linked.
+function normalizeExternalLessonUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim()
+    if (!trimmed) return ''
+    try {
+        const parsed = new URL(trimmed)
+        parsed.hash = ''
+        const trackingKeys = []
+        parsed.searchParams.forEach((_val, key) => {
+            if (/^(?:utm_|fbclid$|gclid$|ref$|t$|start$|feature$|si$)/i.test(key)) {
+                trackingKeys.push(key)
+            }
+        })
+        for (const key of trackingKeys) {
+            parsed.searchParams.delete(key)
+        }
+        const normalizedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : parsed.pathname
+        parsed.pathname = normalizedPath
+        return parsed.toString()
+    } catch {
+        return trimmed.replace(/#.*$/, '').replace(/\/+$/, '')
+    }
+}
+
+router.post('/:id/external-lesson', (req, res) => {
+    const courseId = req.params.id
+    const { url, title } = req.body ?? {}
+    const normalizedUrl = normalizeExternalLessonUrl(url)
+    if (!normalizedUrl) {
+        return res.status(400).json({ error: 'Lesson URL is required' })
+    }
+
+    try {
+        const course = getOne('SELECT id, title FROM courses WHERE id = ?', [courseId])
+        if (!course) {
+            return res.status(404).json({ error: 'Course not found' })
+        }
+
+        const existingVideos = getAll(
+            'SELECT id, course_id, module_id, title, url, "order" FROM videos WHERE course_id = ? ORDER BY "order" ASC',
+            [courseId]
+        )
+
+        const cleanTitle = String(title || '').trim()
+        const matched = existingVideos.find((v) => v.url && normalizeExternalLessonUrl(v.url) === normalizedUrl)
+        if (matched) {
+            let finalTitle = matched.title
+            if (cleanTitle && (!matched.title || matched.title === course.title || /^Lesson \d+$/i.test(matched.title))) {
+                run('UPDATE videos SET title = ? WHERE id = ?', [cleanTitle, matched.id])
+                finalTitle = cleanTitle
+                syncCourseVaultMetadata(courseId)
+            }
+            return res.json({
+                created: false,
+                video: {
+                    id: matched.id,
+                    courseId: matched.course_id,
+                    moduleId: matched.module_id,
+                    title: finalTitle,
+                    url: matched.url || normalizedUrl,
+                    order: matched.order || 0
+                }
+            })
+        }
+
+        const now = new Date().toISOString()
+        let targetModule = getOne(
+            'SELECT id FROM modules WHERE course_id = ? ORDER BY "order" ASC LIMIT 1',
+            [courseId]
+        )
+        if (!targetModule) {
+            const moduleId = `mod_ext_${courseId}`
+            run(
+                `INSERT INTO modules (id, course_id, title, "order", total_duration, total_videos, completed_videos, date_added)
+                 VALUES (?, ?, ?, 0, 0, 0, 0, ?)`,
+                [moduleId, courseId, 'Lessons', now]
+            )
+            targetModule = { id: moduleId }
+        }
+
+        const maxOrderRow = getOne(
+            'SELECT MAX("order") as maxOrder FROM videos WHERE course_id = ?',
+            [courseId]
+        )
+        const nextOrder = (Number.isFinite(Number(maxOrderRow?.maxOrder)) ? Number(maxOrderRow.maxOrder) : -1) + 1
+        const lessonTitle = cleanTitle || `Lesson ${nextOrder + 1}`
+        const videoId = `vid_ext_${crypto.randomBytes(6).toString('hex')}`
+
+        run(
+            `INSERT INTO videos (
+                id, course_id, module_id, title, file_name, file_path, duration, "order", url
+            ) VALUES (?, ?, ?, ?, '', '', 0, ?, ?)`,
+            [videoId, courseId, targetModule.id, lessonTitle, nextOrder, normalizedUrl]
+        )
+
+        syncCourseVaultMetadata(courseId)
+
+        res.status(201).json({
+            created: true,
+            video: {
+                id: videoId,
+                courseId,
+                moduleId: targetModule.id,
+                title: lessonTitle,
+                url: normalizedUrl,
+                order: nextOrder
+            }
+        })
     } catch (err) {
         res.status(500).json({ error: err.message })
     }

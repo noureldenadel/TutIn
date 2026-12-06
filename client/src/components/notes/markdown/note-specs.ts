@@ -270,12 +270,24 @@ export function mergeListWithAdjacentSiblings(list: HTMLUListElement | HTMLOList
   const isTask = list.hasAttribute("data-task-list");
   const tag = list.tagName.toLowerCase();
 
+  const canMergeLists = (first: Element, second: Element): boolean => {
+    if (first.tagName.toLowerCase() !== tag || second.tagName.toLowerCase() !== tag) return false;
+    if (first.hasAttribute("data-task-list") !== isTask) return false;
+    if (second.hasAttribute("data-task-list") !== isTask) return false;
+    // Don't silently swallow an ordered list that starts at an explicit custom number
+    if (tag === "ol" && second.hasAttribute("start")) {
+      const startAttr = Number.parseInt(second.getAttribute("start") || "", 10);
+      const firstStart = Number.parseInt(first.getAttribute("start") || "1", 10);
+      const expectedNext = (Number.isNaN(firstStart) ? 1 : firstStart) + first.children.length;
+      if (!Number.isNaN(startAttr) && startAttr !== expectedNext) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const prev = list.previousElementSibling;
-  if (
-    prev &&
-    prev.tagName.toLowerCase() === tag &&
-    prev.hasAttribute("data-task-list") === isTask
-  ) {
+  if (prev && canMergeLists(prev, list)) {
     while (list.firstChild) {
       prev.appendChild(list.firstChild);
     }
@@ -284,11 +296,7 @@ export function mergeListWithAdjacentSiblings(list: HTMLUListElement | HTMLOList
   }
 
   const next = list.nextElementSibling;
-  if (
-    next &&
-    next.tagName.toLowerCase() === tag &&
-    next.hasAttribute("data-task-list") === isTask
-  ) {
+  if (next && canMergeLists(list, next)) {
     while (next.firstChild) {
       list.appendChild(next.firstChild);
     }

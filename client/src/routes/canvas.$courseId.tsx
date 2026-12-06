@@ -20,5 +20,5 @@ function CourseCanvasRoute() {
     return <div className="p-10 text-muted-foreground">Course not found.</div>;
   }
 
-  return <CourseCanvasPage course={course} />;
+  return <CourseCanvasPage key={courseId} course={course} />;
 }

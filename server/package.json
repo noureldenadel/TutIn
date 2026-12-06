@@ -1,6 +1,6 @@
 {
   "name": "tutin-server",
-  "version": "8.0.0-beta",
+  "version": "9.0.0-beta",
   "description": "TutIn companion server — local API + video streaming",
   "type": "module",
   "main": "index.js",

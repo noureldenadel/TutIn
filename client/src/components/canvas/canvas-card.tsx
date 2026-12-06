@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Clock, CornerDownLeft, Maximize2, Pencil, Trash2 } from "lucide-react";
 
@@ -359,10 +359,12 @@ function ImageCardBody({
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
+                e.stopPropagation();
                 onCommitCaption(draft.trim());
               } else if (e.key === "Escape") {
                 e.preventDefault();
-                onCommitCaption(draft.trim());
+                e.stopPropagation();
+                onCancelCaption();
               }
             }}
             className="w-full rounded bg-secondary px-1.5 py-0.5 text-xs text-foreground outline-none ring-1 ring-primary"
@@ -382,6 +384,7 @@ export const CanvasCardView = memo(function CanvasCardView({
   card,
   lessonCode,
   lessonTooltip,
+  externalLessonUrl,
   selected,
   isEditing,
   isConnectSource,
@@ -410,6 +413,7 @@ export const CanvasCardView = memo(function CanvasCardView({
   card: CanvasCard;
   lessonCode?: string | undefined;
   lessonTooltip?: string | undefined;
+  externalLessonUrl?: string | undefined;
   selected: boolean;
   isEditing: boolean;
   isConnectSource: boolean;
@@ -449,8 +453,6 @@ export const CanvasCardView = memo(function CanvasCardView({
   cardIdRef.current = card.id;
   const cardHeightRef = useRef(card.height);
   cardHeightRef.current = card.height;
-  const onDraftChangeRef = useRef(onDraftChange);
-  onDraftChangeRef.current = onDraftChange;
   const onMeasuredHeightGrowRef = useRef(onMeasuredHeightGrow);
   onMeasuredHeightGrowRef.current = onMeasuredHeightGrow;
 
@@ -466,7 +468,6 @@ export const CanvasCardView = memo(function CanvasCardView({
       initialHtmlOnEditRef.current = card.htmlContent;
       hasEditedDraftRef.current = false;
       setDraftHtml(card.htmlContent);
-      onDraftChangeRef.current?.(cardIdRef.current, card.htmlContent);
     } else if (!isEditing) {
       wasEditingRef.current = false;
       hasEditedDraftRef.current = false;
@@ -476,7 +477,10 @@ export const CanvasCardView = memo(function CanvasCardView({
   const isVideoNote = card.type === "video-note";
   const isImage = card.type === "image";
   const isTextOnly = card.type === "text";
-  const isEmptyCard = !isImage && !hasMeaningfulHtmlContent(card.htmlContent);
+  const isEmptyCard = useMemo(
+    () => !isImage && !hasMeaningfulHtmlContent(card.htmlContent),
+    [isImage, card.htmlContent],
+  );
   // Shared 1:1 Read/Edit padding prevents width or baseline jumps when toggling edit mode.
   const bodyPaddingClassName = isTextOnly ? "px-4 py-3" : isVideoNote ? "px-4 pt-3 pb-4" : "p-4";
 
@@ -525,8 +529,26 @@ export const CanvasCardView = memo(function CanvasCardView({
           const headerEl = el.querySelector("[data-card-header='true']") as HTMLElement | null;
           measured = Math.ceil((headerEl?.offsetHeight ?? 0) + editorEl.offsetHeight);
         }
-        if (measured > cardHeightRef.current + 2 && measured <= 12000) {
-          onMeasuredHeightGrowRef.current?.(cardIdRef.current, measured);
+        // Exclude transient Live Preview edit-only chrome (`code-open`/`code-close`, empty image tail)
+        // so entering code blocks doesn't permanently inflate stored card height.
+        let transientEditHeight = 0;
+        editorEl
+          .querySelectorAll(
+            '[data-md-syntax="code-open"], [data-md-syntax="code-close"], p[data-image-tail="true"]',
+          )
+          .forEach((node) => {
+            const htmlNode = node as HTMLElement;
+            if (
+              htmlNode.tagName === "P" &&
+              (htmlNode.textContent || "").replace(/\u200B/g, "").trim().length > 0
+            ) {
+              return;
+            }
+            transientEditHeight += htmlNode.offsetHeight;
+          });
+        const adjustedMeasured = Math.max(0, measured - transientEditHeight);
+        if (adjustedMeasured > cardHeightRef.current + 2 && adjustedMeasured <= 12000) {
+          onMeasuredHeightGrowRef.current?.(cardIdRef.current, adjustedMeasured);
         }
         return;
       }
@@ -561,7 +583,7 @@ export const CanvasCardView = memo(function CanvasCardView({
       if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [card.id, card.htmlContent, isEditing, isImage]);
+  }, [card.id, isEditing, isImage]);
 
   const codePrefix =
     lessonCode ?? (card.originLessonIdx !== undefined ? `L${card.originLessonIdx + 1}` : undefined);
@@ -724,22 +746,37 @@ export const CanvasCardView = memo(function CanvasCardView({
           className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/45 px-4 py-2.5 text-xs"
         >
           <div className="flex min-w-0 items-center gap-1.5">
-            <Link
-              to="/learn/$courseId"
-              params={{ courseId }}
-              search={{
-                lesson: card.originLessonIdx ?? 0,
-                t: Math.floor(card.timestamp ?? 0),
-                tab: "notes",
-              }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              title={lessonTooltip ?? "Jump to video timestamp"}
-              className="inline-flex items-center gap-1 rounded-sm bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-primary transition-colors hover:bg-primary/20"
-            >
-              <Clock className="size-3 stroke-[1.75]" />
-              <span>{lessonLabel}</span>
-            </Link>
+            {externalLessonUrl ? (
+              <a
+                href={externalLessonUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                title={lessonTooltip ?? "Open lesson in browser"}
+                className="inline-flex items-center gap-1 rounded-sm bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-primary transition-colors hover:bg-primary/20"
+              >
+                <Clock className="size-3 stroke-[1.75]" />
+                <span>{lessonLabel}</span>
+              </a>
+            ) : (
+              <Link
+                to="/learn/$courseId"
+                params={{ courseId }}
+                search={{
+                  lesson: card.originLessonIdx ?? 0,
+                  t: Math.floor(card.timestamp ?? 0),
+                  tab: "notes",
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                title={lessonTooltip ?? "Jump to video timestamp"}
+                className="inline-flex items-center gap-1 rounded-sm bg-primary-soft px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-primary transition-colors hover:bg-primary/20"
+              >
+                <Clock className="size-3 stroke-[1.75]" />
+                <span>{lessonLabel}</span>
+              </Link>
+            )}
 
             {card.membershipState === "detached" && (
               <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
@@ -824,13 +861,6 @@ export const CanvasCardView = memo(function CanvasCardView({
             if (e.button === 1) return;
             e.stopPropagation();
           }}
-          onWheel={(e) => {
-            if (e.altKey || e.ctrlKey || e.metaKey) return;
-            const scroller = e.currentTarget.querySelector(".custom-scrollbar-sm");
-            if (scroller && scroller.scrollHeight > scroller.clientHeight) {
-              e.stopPropagation();
-            }
-          }}
           className="flex min-h-0 flex-1 flex-col"
         >
           <RichNoteSurface
@@ -857,155 +887,155 @@ export const CanvasCardView = memo(function CanvasCardView({
           />
         </div>
       ) : (
-          <div className={bodyPaddingClassName}>
-            {isTextOnly && (
-              <div
-                data-text-delete-float="true"
-                onPointerDown={(e) => e.stopPropagation()}
-                className="float-right ml-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/card:opacity-100"
+        <div className={cn("relative", bodyPaddingClassName)}>
+          {isTextOnly && (
+            <div
+              data-text-delete-float="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute right-1.5 top-1.5 z-10 flex items-center gap-0.5 rounded bg-card/85 opacity-0 transition-opacity group-hover/card:opacity-100 focus-within:opacity-100"
+            >
+              <button
+                type="button"
+                aria-label="Delete text"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDelete(card.id);
+                }}
+                className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive [&_svg]:stroke-[1.75]"
               >
-                <button
-                  type="button"
-                  aria-label="Delete text"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(card.id);
-                  }}
-                  className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive [&_svg]:stroke-[1.75]"
-                >
-                  <Trash2 className="size-3" />
-                </button>
-              </div>
-            )}
+                <Trash2 className="size-3" />
+              </button>
+            </div>
+          )}
 
-            <RichNoteHtmlContent
-              html={card.htmlContent || "<p></p>"}
-              selectable={false}
-              className={cn(isTextOnly && "text-base font-medium leading-[1.6]")}
-              onImageClick={(src) => onOpenLightbox(src, card)}
-              onHtmlChange={onCommitHtml ? (nextHtml) => onCommitHtml(card.id, nextHtml) : undefined}
-            />
-          </div>
+          <RichNoteHtmlContent
+            html={card.htmlContent || "<p></p>"}
+            selectable={false}
+            className={cn(isTextOnly && "text-base font-medium leading-[1.6]")}
+            onImageClick={(src) => onOpenLightbox(src, card)}
+            onHtmlChange={onCommitHtml ? (nextHtml) => onCommitHtml(card.id, nextHtml) : undefined}
+          />
+        </div>
       )}
 
-          {/* 4-Side Edge-Hover Connection Ports (Obsidian-style: reveal only hovered edge) */}
-          {!pointerEventsDisabled && !isEditing && (
-            <>
-              {CONNECTOR_SIDES.map((side) => {
-                const posClass =
-                  side === "top"
-                    ? "left-1/2 -top-1.5 -translate-x-1/2"
-                    : side === "right"
-                      ? "-right-1.5 top-1/2 -translate-y-1/2"
-                      : side === "bottom"
-                        ? "-bottom-1.5 left-1/2 -translate-x-1/2"
-                        : "-left-1.5 top-1/2 -translate-y-1/2";
-                const isActiveSource = isConnectSource && activeConnectSide === side;
-                const isSnapTarget = snapTargetSide === side;
-                const isVisible =
-                  isActiveSource ||
-                  isSnapTarget ||
-                  (!isConnectSource && !snapTargetSide && hoveredPortSide === side);
+      {/* 4-Side Edge-Hover Connection Ports (Obsidian-style: reveal only hovered edge) */}
+      {!pointerEventsDisabled && !isEditing && (
+        <>
+          {CONNECTOR_SIDES.map((side) => {
+            const posClass =
+              side === "top"
+                ? "left-1/2 -top-1.5 -translate-x-1/2"
+                : side === "right"
+                  ? "-right-1.5 top-1/2 -translate-y-1/2"
+                  : side === "bottom"
+                    ? "-bottom-1.5 left-1/2 -translate-x-1/2"
+                    : "-left-1.5 top-1/2 -translate-y-1/2";
+            const isActiveSource = isConnectSource && activeConnectSide === side;
+            const isSnapTarget = snapTargetSide === side;
+            const isVisible =
+              isActiveSource ||
+              isSnapTarget ||
+              (!isConnectSource && !snapTargetSide && hoveredPortSide === side);
 
-                return (
-                  <button
-                    key={side}
-                    type="button"
-                    data-connect-port="true"
-                    aria-label={`Connect from ${side}`}
-                    title="Drag or click to connect arrow"
-                    onPointerEnter={() => {
-                      if (!isConnectSource && !snapTargetSide) {
-                        setHoveredPortSide(side);
-                      }
-                    }}
-                    onPointerDown={(e) => {
-                      if (e.button !== 0) return;
-                      e.stopPropagation();
-                      setHoveredPortSide(null);
-                      if (isConnectMode) {
-                        onCompleteConnect(card.id, e, side);
-                        return;
-                      }
-                      onStartConnect(card.id, e, side);
-                    }}
-                    className={cn(
-                      "absolute z-20 size-3 rounded-full border-2 border-card bg-primary shadow-sm transition-[opacity,transform] duration-150 before:absolute before:-inset-1.5 before:rounded-full",
-                      isVisible
-                        ? "pointer-events-auto scale-100 opacity-100 hover:scale-125"
-                        : "pointer-events-none scale-75 opacity-0",
-                      (isActiveSource || isSnapTarget) && "scale-125 ring-4 ring-primary/25",
-                      posClass,
-                    )}
-                  />
-                );
-              })}
-            </>
-          )}
-
-          {/* Edge & Corner Resize Handles (active both in view mode and while editing) */}
-          {!pointerEventsDisabled && !isConnectMode && (
-            <>
-              <div
-                data-resize-handle="true"
-                style={{ width: "clamp(6px, calc(8px / var(--canvas-zoom, 1)), 18px)" }}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
+            return (
+              <button
+                key={side}
+                type="button"
+                data-connect-port="true"
+                aria-label={`Connect from ${side}`}
+                title="Drag or click to connect arrow"
+                onPointerEnter={() => {
+                  if (!isConnectSource && !snapTargetSide) {
+                    setHoveredPortSide(side);
+                  }
                 }}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
                   e.stopPropagation();
                   setHoveredPortSide(null);
-                  onStartResize(card.id, e, "width");
+                  if (isConnectMode) {
+                    onCompleteConnect(card.id, e, side);
+                    return;
+                  }
+                  onStartConnect(card.id, e, side);
                 }}
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => handleEdgeFitDoubleClick("width", e)}
-                title="Drag or double-click to fit width"
-                className="absolute inset-y-2.5 right-0 z-10 cursor-ew-resize select-none after:pointer-events-none after:absolute after:inset-y-1 after:right-0 after:w-[2px] after:rounded-full after:bg-primary/50 after:opacity-0 after:transition-opacity hover:after:opacity-100"
-              />
-              <div
-                data-resize-handle="true"
-                style={{ height: "clamp(6px, calc(8px / var(--canvas-zoom, 1)), 18px)" }}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-                onPointerDown={(e) => {
-                  if (e.button !== 0) return;
-                  e.stopPropagation();
-                  setHoveredPortSide(null);
-                  onStartResize(card.id, e, "height");
-                }}
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => handleEdgeFitDoubleClick("height", e)}
-                title="Drag or double-click to fit height"
-                className="absolute inset-x-2.5 bottom-0 z-10 cursor-ns-resize select-none after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full after:bg-primary/50 after:opacity-0 after:transition-opacity hover:after:opacity-100"
-              />
-              <div
-                data-resize-handle="true"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-                onPointerDown={(e) => {
-                  if (e.button !== 0) return;
-                  e.stopPropagation();
-                  setHoveredPortSide(null);
-                  onStartResize(card.id, e, "both");
-                }}
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => handleEdgeFitDoubleClick("both", e)}
-                title="Drag or double-click to fit"
                 className={cn(
-                  "absolute bottom-1 right-1 z-20 flex size-4 cursor-nwse-resize select-none items-end justify-end rounded-br-lg p-0.5 transition-opacity hover:[&>span]:border-primary",
-                  selected || isEditing ? "opacity-90" : "opacity-0 group-hover/card:opacity-100",
+                  "absolute z-20 size-3 rounded-full border-2 border-card bg-primary shadow-sm transition-[opacity,transform] duration-150 before:absolute before:-inset-1.5 before:rounded-full",
+                  isVisible
+                    ? "pointer-events-auto scale-100 opacity-100 hover:scale-125"
+                    : "pointer-events-none scale-75 opacity-0",
+                  (isActiveSource || isSnapTarget) && "scale-125 ring-4 ring-primary/25",
+                  posClass,
                 )}
-              >
-                <span className="size-2 rounded-br-[3px] border-b-2 border-r-2 border-muted-foreground/65 transition-colors" />
-              </div>
-            </>
-          )}
-        </div>
-      );
+              />
+            );
+          })}
+        </>
+      )}
+
+      {/* Edge & Corner Resize Handles (active both in view mode and while editing) */}
+      {!pointerEventsDisabled && !isConnectMode && (
+        <>
+          <div
+            data-resize-handle="true"
+            style={{ width: "clamp(6px, calc(8px / var(--canvas-zoom, 1)), 18px)" }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              setHoveredPortSide(null);
+              onStartResize(card.id, e, "width");
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => handleEdgeFitDoubleClick("width", e)}
+            title="Drag or double-click to fit width"
+            className="absolute inset-y-2.5 right-0 z-10 cursor-ew-resize select-none after:pointer-events-none after:absolute after:inset-y-1 after:right-0 after:w-[2px] after:rounded-full after:bg-primary/50 after:opacity-0 after:transition-opacity hover:after:opacity-100"
+          />
+          <div
+            data-resize-handle="true"
+            style={{ height: "clamp(6px, calc(8px / var(--canvas-zoom, 1)), 18px)" }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              setHoveredPortSide(null);
+              onStartResize(card.id, e, "height");
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => handleEdgeFitDoubleClick("height", e)}
+            title="Drag or double-click to fit height"
+            className="absolute inset-x-2.5 bottom-0 z-10 cursor-ns-resize select-none after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-full after:bg-primary/50 after:opacity-0 after:transition-opacity hover:after:opacity-100"
+          />
+          <div
+            data-resize-handle="true"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              setHoveredPortSide(null);
+              onStartResize(card.id, e, "both");
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => handleEdgeFitDoubleClick("both", e)}
+            title="Drag or double-click to fit"
+            className={cn(
+              "absolute bottom-1 right-1 z-20 flex size-4 cursor-nwse-resize select-none items-end justify-end rounded-br-lg p-0.5 transition-opacity hover:[&>span]:border-primary",
+              selected || isEditing ? "opacity-90" : "opacity-0 group-hover/card:opacity-100",
+            )}
+          >
+            <span className="size-2 rounded-br-[3px] border-b-2 border-r-2 border-muted-foreground/65 transition-colors" />
+          </div>
+        </>
+      )}
+    </div>
+  );
 });

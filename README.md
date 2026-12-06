@@ -2,11 +2,11 @@
 
 <img src="./client/public/tutin-icon.svg" width="76" height="76" alt="TutIn logo" />
 
-# TutIn `v8.0 Beta`
+# TutIn `v9.0 Beta`
 
-**Local-first video learning workstation for self-paced courses, Obsidian-grade notes, 2D spatial whiteboards, and offline AI dubbing.**
+**Local-first video learning workstation for self-paced courses, Obsidian-grade notes, 2D spatial whiteboards, offline AI dubbing, and a linked Chrome Side Panel extension.**
 
-[![Version](https://img.shields.io/badge/version-8.0.0--beta-blue?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-9.0.0--beta-blue?style=flat-square)](./CHANGELOG.md)
 [![Stage](https://img.shields.io/badge/stage-public%20beta-orange?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](./LICENSE)
 [![Stack](https://img.shields.io/badge/React_19-Express_5-111111?style=flat-square)](./docs/ARCHITECTURE.md)
@@ -17,11 +17,11 @@
 </div>
 
 > [!IMPORTANT]
-> **Public Beta (`8.0.0-beta`):** TutIn is in active v8 Beta while keeping your courses, SQLite database, notes, and `.tutin/` vaults **100% local on your machine**. See [`CHANGELOG.md`](./CHANGELOG.md) for everything new since `v7.0.0`.
+> **Public Beta (`9.0.0-beta`):** TutIn is in active v9 Beta while keeping your courses, SQLite database, notes, and `.tutin/` vaults **100% local on your machine**. See [`CHANGELOG.md`](./CHANGELOG.md) for everything new since `v8.0 Beta`.
 
 <!-- Screenshot slot: export showcase to docs/screenshots/hero-workspace.png and uncomment:
 <p align="center">
-  <img src="./docs/screenshots/hero-workspace.png" alt="TutIn v8.0 Beta Workspace" width="100%" />
+  <img src="./docs/screenshots/hero-workspace.png" alt="TutIn v9.0 Beta Workspace" width="100%" />
 </p>
 -->
 
@@ -42,7 +42,8 @@ Video courses live scattered across folders, YouTube playlists, and cloud drives
 | **Broadcast Captions & Transcripts** | Viewport-scaled draggable captions (`S`/`M`/`L`, `Box`/`Outline`), half-open `[start, end)` timestamp seeking, hover copy, and bidirectional drag-to-copy across cues. |
 | **29-Language AI Subtitles & Dubbing** | Local `faster-whisper` transcription (with WebGPU/WASM browser fallback), offline `NLLB-200` + OpenRouter Arabic dialect (`ar-eg` / `ar-sa`) translation, and dual-engine voice dubbing (`edge-tts` neural voices or local `XTTS-v2` instructor voice cloning with `Off` / `Music & SFX` Demucs stems). |
 | **Obsidian-Style Notes & 2D Canvas** | Timestamped Live-Preview Markdown notes with video frame capture, in-place freehand image cropping, and BiDi image alignment. Open `/canvas/:courseId` for 2D auto-organized Video Artboards (`Modules` / `Rows` / `Masonry`), chronological arrows, `Alt+Drag` duplication, `Ctrl+C`/`V`, `10%–300%` adaptive dot grid, and `perfect-freehand` ink. |
-| **Learning OS & Privacy** | Multi-course prerequisite Roadmaps, calendar Watch History, tag-weighted Statistics & streaks, 6 OKLCH theme presets (`Light`/`Dark`/`System`), and full JSON workspace export/import. |
+| **Browser Extension Companion** | Chrome MV3 Side Panel (`Notes \| Transcript`) and blur-free in-player controls (`Speed`, `Side panel`, `Screenshot`) for external course sites (Udemy, Coursera, YouTube, etc.). Auto-matches courses, syncs notes and screenshots directly to Web TutIn's `/canvas/:courseId` Lesson Artboards, and streams timed captions offline. |
+| **Learning OS & Privacy** | Multi-course prerequisite Roadmaps, calendar Watch History, tag-weighted Statistics & streaks, single Neutral OKLCH theme (`Light`/`Dark`/`System`), and full JSON workspace export/import. |
 
 <!-- Screenshot slots: add exported PNGs under docs/screenshots/ and uncomment when ready:
 <p align="center">
@@ -84,6 +85,17 @@ npm start
 ```
 
 <details>
+<summary><strong>Optional: Load the TutIn Companion Chrome Extension (<code>extension/</code>)</strong></summary>
+
+1. Build the Side Panel bundle (already built in `extension/sidepanel/`):
+   ```sh
+   npm --prefix client run build:extension
+   ```
+2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the [`extension/`](./extension) folder.
+
+</details>
+
+<details>
 <summary><strong>Optional: Enable Python AI Sidecar (Faster-Whisper, XTTS-v2 Voice Cloning & Demucs)</strong></summary>
 
 ```sh
@@ -106,7 +118,7 @@ See [`docs/INSTALLATION.md`](./docs/INSTALLATION.md) for NVIDIA CUDA PyTorch whe
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | Express 5 + SQLite (`001`–`009`) schema, API routes, `.tutin/` vault, and FastAPI AI pipeline |
 | [`docs/UI_UX_SYSTEM.md`](./docs/UI_UX_SYSTEM.md) | OKLCH theme tokens, copy economy, and UI/UX decision history |
 | [`client/README.md`](./client/README.md) | Frontend route map, folder layout, and client dev scripts |
-| [`CHANGELOG.md`](./CHANGELOG.md) | Full version history and `v8.0 Beta` (`8.0.0-beta`) release notes |
+| [`CHANGELOG.md`](./CHANGELOG.md) | Full version history and `v9.0 Beta` (`9.0.0-beta`) release notes |
 
 ---
 

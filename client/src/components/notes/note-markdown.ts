@@ -1,18 +1,9 @@
 export {
   type CaretBookmark,
-  type ClipboardRangePayload,
-  MD_ACTIVE_ATTR,
-  MD_HR_ACTIVE_ATTR,
-  MD_HR_SYNTAX_ATTR,
   MD_SYNTAX_ATTR,
-  MD_URL_ATTR,
-  NOTE_IMAGE_ALIGN_ATTR,
   NOTE_IMAGE_BLOCK_ATTR,
-  NOTE_IMAGE_MAX_HEIGHT,
-  NOTE_IMAGE_MAX_WIDTH,
   NOTE_IMAGE_TAIL_ATTR,
   clampTripleClickSelection,
-  detectTextBlockDirection,
   extractRangeClipboardPayload,
   getCaretBookmark,
   getClosestBlock,
@@ -24,7 +15,6 @@ export {
   isCaretAtBlockBoundaryStart,
   isCaretAtEndOfScope,
   isCaretAtStartOfScope,
-  isInsideMarkdownSyntax,
   isInsideTag,
   normalizeEmptyBreak,
   normalizeEmptyEditorOnMount,
@@ -39,14 +29,12 @@ export {
   sanitizeHttpUrl,
   sanitizeStoredNoteHtml,
   stripChromiumInlineArtifacts,
-  stripLiveSyntaxArtifacts,
-  stripTransientEditorArtifacts,
   stripZeroWidth,
+  syncCodeBlockEol,
   unwrapParagraphsInListItems,
 } from "./markdown/note-dom";
 
 export {
-  createTaskListItem,
   mergeListWithAdjacentSiblings,
   splitListAroundItem,
   toggleTaskCheckboxElement,
@@ -71,24 +59,22 @@ export {
   toggleInlineWrapperCommand,
   unwrapEmptyInlinePairOnSpace,
   wrapSelectionAsLink,
-  wrapSelectionWithDelimiter,
 } from "./markdown/note-inline";
 
 export {
   activateHorizontalRuleAtClient,
   clearAllLiveMarkdownSyntax,
-  expandHorizontalRuleAndFocus,
   findHorizontalRuleAtClientY,
   findPrefixBlockInGutter,
   reconcileActiveMarkdownSyntax,
   resolveArrowIntoHorizontalRule,
+  resolveArrowOutOfCodeBlock,
   resolveBlockPrefixOnArrow,
   syncLiveMarkdownSyntax,
 } from "./markdown/note-live-preview";
 
 export {
   applyImageBlockAlignment,
-  createImageAtomBlock,
   inferImageAlignmentFromContext,
   isImageBlockElement,
   moveCaretOutOfImageBlock,
@@ -97,6 +83,7 @@ export {
   resolveArrowIntoImageBlock,
   resolveImageBoundaryBeforeBackspace,
   resolveImageBoundaryBeforeDelete,
+  splitListBlockForImage,
   syncImageBlockAlignments,
   syncImageTailParagraphs,
 } from "./markdown/note-images";

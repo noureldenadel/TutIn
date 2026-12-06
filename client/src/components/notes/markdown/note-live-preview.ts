@@ -24,8 +24,10 @@ import {
   getTopLevelBoundarySibling,
   hasOwnInlineContent,
   hasVisibleContent,
+  isBlockVisuallyRtl,
   isCaretAtBlockBoundaryEnd,
   isCaretAtBlockBoundaryStart,
+  isCaretAtEndOfScope,
   isCaretAtStartOfScope,
   isCaretOnBlockEdgeLine,
   isInsideTag,
@@ -33,9 +35,11 @@ import {
   normalizeEmptyBreak,
   placeCaret,
   placeCaretAtEnd,
+  placeCaretAtLogicalOffset,
   placeCaretAtStart,
   sanitizeHttpUrl,
   stripZeroWidth,
+  syncCodeBlockEol,
 } from "./note-dom";
 import {
   CODE_CLOSE_PREFIX_REGEX,
@@ -48,8 +52,6 @@ import {
   createTaskListItem,
   getBlockSyntaxSpec,
   getDirectSyntaxChild,
-  getLiBulletMarker,
-  getLiDelimMarker,
   getOrderedListIndex,
   mergeListWithAdjacentSiblings,
   parseMarkdownBlockPrefix,
@@ -244,6 +246,20 @@ export function deactivateElement(
     return null;
   }
 
+  if (tag === "a") {
+    const closeSpan = getDirectSyntaxChild(el, "close");
+    const urlSpan = closeSpan?.querySelector(`[${MD_URL_ATTR}="true"]`);
+    if (urlSpan) {
+      const safeHref = sanitizeHttpUrl(stripZeroWidth(urlSpan.textContent || ""));
+      if (safeHref) {
+        el.setAttribute("href", safeHref);
+      } else {
+        unwrapBrokenInlineToPlainText(el);
+        return null;
+      }
+    }
+  }
+
   Array.from(el.children).forEach((child) => {
     if (
       child.nodeType === Node.ELEMENT_NODE &&
@@ -252,6 +268,10 @@ export function deactivateElement(
       child.remove();
     }
   });
+
+  if (tag === "pre") {
+    el.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
+  }
 
   if (INLINE_MARK_TAGS.has(tag)) {
     const remainingText = stripZeroWidth(el.textContent || "");
@@ -331,6 +351,7 @@ function activateBlockElement(block: HTMLElement, caretNode: Node | null): void 
       block.appendChild(codeEl);
     }
     cleanZeroWidthInsideElement(codeEl);
+    syncCodeBlockEol(codeEl);
 
     let openSpan = getDirectSyntaxChild(block, "code-open");
     if (!openSpan) {
@@ -518,6 +539,8 @@ export function activateInlineElement(inlineEl: HTMLElement, caretNode: Node | n
   }
 }
 
+const activeSyncEditors = new WeakSet<HTMLElement>();
+
 /**
  * Synchronizes Obsidian-style Live Preview syntax markers across the editor based on
  * the current selection (collapsed caret or multi-element drag range), and converts
@@ -525,6 +548,19 @@ export function activateInlineElement(inlineEl: HTMLElement, caretNode: Node | n
  * Returns `true` when a semantic block conversion occurred (so callers can persist changes).
  */
 export function syncLiveMarkdownSyntax(
+  editor: HTMLElement,
+  options?: SyncLiveMarkdownOptions,
+): boolean {
+  if (activeSyncEditors.has(editor)) return false;
+  activeSyncEditors.add(editor);
+  try {
+    return runSyncLiveMarkdownSyntax(editor, options);
+  } finally {
+    activeSyncEditors.delete(editor);
+  }
+}
+
+function runSyncLiveMarkdownSyntax(
   editor: HTMLElement,
   options?: SyncLiveMarkdownOptions,
 ): boolean {
@@ -738,19 +774,7 @@ export function unwrapBlockSyntaxToParagraph(block: HTMLElement, stripPrefixSpan
   block.parentNode?.replaceChild(p, block);
 
   if (caretInside) {
-    let remaining = logicalOffset;
-    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-    let curr = walker.nextNode() as Text | null;
-    while (curr) {
-      const len = curr.nodeValue?.length ?? 0;
-      if (remaining <= len) {
-        placeCaret(curr, remaining);
-        return;
-      }
-      remaining -= len;
-      curr = walker.nextNode() as Text | null;
-    }
-    placeCaretAtStart(p);
+    restoreCaretAtTextOffsetInContainer(p, logicalOffset);
   }
 }
 
@@ -805,19 +829,9 @@ function pushSpilledTextAfterBlockSyntax(
 }
 
 function restoreCaretAtTextOffsetInContainer(container: HTMLElement, offset: number): void {
-  let remaining = offset;
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  let curr = walker.nextNode() as Text | null;
-  while (curr) {
-    const len = stripZeroWidth(curr.nodeValue || "").length;
-    if (remaining <= len) {
-      placeCaret(curr, Math.min(remaining, curr.nodeValue?.length ?? 0));
-      return;
-    }
-    remaining -= len;
-    curr = walker.nextNode() as Text | null;
+  if (!placeCaretAtLogicalOffset(container, offset)) {
+    placeCaretAtStart(container);
   }
-  placeCaretAtStart(container);
 }
 
 function unwrapCodeBlockToParagraphs(pre: HTMLElement): void {
@@ -1242,62 +1256,54 @@ function reconcileBlockSyntax(editor: HTMLElement, block: HTMLElement): void {
       codeEl.removeAttribute("data-lang");
     }
     cleanZeroWidthInsideElement(codeEl);
+    syncCodeBlockEol(codeEl);
   }
 }
 
-function unwrapBrokenInlineToPlainText(inlineEl: HTMLElement): Text | null {
+function unwrapBrokenInlineToPlainText(inlineEl: HTMLElement): void {
   const parent = inlineEl.parentNode;
-  if (!parent) return null;
+  if (!parent) return;
 
   const sel = window.getSelection();
   const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
   const caretInside = Boolean(range && inlineEl.contains(range.startContainer));
-  const logicalOffset =
+  const offsetInParent =
     caretInside && range
-      ? getLogicalCaretOffsetInNode(inlineEl, range.startContainer, range.startOffset)
+      ? getLogicalCaretOffsetInNode(parent, range.startContainer, range.startOffset)
       : 0;
 
-  let text = "";
-  const collectText = (n: Node) => {
-    if (n.nodeType === Node.TEXT_NODE) {
-      text += (n.nodeValue || "").replace(/\u200B/g, "");
-    } else if (n.nodeType === Node.ELEMENT_NODE) {
-      for (const ch of Array.from(n.childNodes)) collectText(ch);
+  // Convert only this element's own `[data-md-syntax]` spans into text, preserving nested marks and `<img>`.
+  for (const child of Array.from(inlineEl.children)) {
+    const el = child as HTMLElement;
+    if (el.hasAttribute(MD_SYNTAX_ATTR)) {
+      const clean = stripZeroWidth(el.textContent || "");
+      if (clean) {
+        el.replaceWith(document.createTextNode(clean));
+      } else {
+        el.remove();
+      }
     }
-  };
-  collectText(inlineEl);
-
-  const prev = inlineEl.previousSibling;
-  const prevLen =
-    prev && prev.nodeType === Node.TEXT_NODE
-      ? (prev.nodeValue || "").replace(/\u200B/g, "").length
-      : 0;
-
-  const mergedTextNode = document.createTextNode(text);
-  parent.replaceChild(mergedTextNode, inlineEl);
-
-  let finalNode: Text = mergedTextNode;
-  let finalOffset = logicalOffset;
-
-  if (prev && prev.nodeType === Node.TEXT_NODE) {
-    const prevClean = (prev.nodeValue || "").replace(/\u200B/g, "");
-    prev.nodeValue = `${prevClean}${text}`;
-    mergedTextNode.remove();
-    finalNode = prev as Text;
-    finalOffset = prevLen + logicalOffset;
   }
 
-  const next = finalNode.nextSibling;
-  if (next && next.nodeType === Node.TEXT_NODE) {
-    const nextClean = (next.nodeValue || "").replace(/\u200B/g, "");
-    finalNode.nodeValue = `${finalNode.nodeValue || ""}${nextClean}`;
-    next.remove();
+  for (const child of Array.from(inlineEl.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      const cleaned = stripZeroWidth(child.nodeValue || "");
+      if (!cleaned) {
+        child.remove();
+        continue;
+      }
+      child.nodeValue = cleaned;
+    }
+    parent.insertBefore(child, inlineEl);
   }
+  inlineEl.remove();
+  parent.normalize();
 
-  if (caretInside) {
-    placeCaret(finalNode, Math.max(0, Math.min(finalOffset, finalNode.nodeValue?.length ?? 0)));
+  if (caretInside && !placeCaretAtLogicalOffset(parent, offsetInParent)) {
+    if (parent instanceof HTMLElement) {
+      placeCaretAtStart(parent);
+    }
   }
-  return finalNode;
 }
 
 function reconcileInlineElement(inlineEl: HTMLElement): void {
@@ -1823,6 +1829,47 @@ export function resolveArrowIntoHorizontalRule(
   return true;
 }
 
+/**
+ * Obsidian-style code block exit via keyboard:
+ * Pressing `ArrowDown` on the closing fence (or `ArrowRight` at the end of it) when `<pre>`
+ * is the last block in the note appends a fresh `<p><br></p>` below so the user can escape cleanly.
+ */
+export function resolveArrowOutOfCodeBlock(
+  editor: HTMLElement,
+  key: "ArrowDown" | "ArrowRight",
+): boolean {
+  const range = getCollapsedSelectionRange(editor);
+  if (!range) return false;
+
+  const pre = isInsideTag(range.startContainer, editor, ["pre"]);
+  if (!pre || pre.parentElement !== editor || pre.nextElementSibling) return false;
+
+  const closeSpan = getDirectSyntaxChild(pre, "code-close");
+  const codeEl = getEditableScope(pre);
+
+  const shouldExit =
+    key === "ArrowDown"
+      ? Boolean(
+          closeSpan
+            ? closeSpan.contains(range.startContainer)
+            : isCaretOnBlockEdgeLine(pre, range, "last"),
+        )
+      : Boolean(
+          closeSpan
+            ? closeSpan.contains(range.startContainer) && isCaretAtEndOfScope(closeSpan, range)
+            : isCaretAtEndOfScope(codeEl, range),
+        );
+
+  if (!shouldExit) return false;
+
+  const p = document.createElement("p");
+  p.appendChild(document.createElement("br"));
+  editor.appendChild(p);
+  placeCaretAtStart(p);
+  syncLiveMarkdownSyntax(editor);
+  return true;
+}
+
 function getSyntaxSpanFirstTextNode(syntaxSpan: HTMLElement): Text | null {
   const first = syntaxSpan.firstChild;
   if (first && first.nodeType === Node.TEXT_NODE) {
@@ -1917,6 +1964,9 @@ export function resolveBlockPrefixOnArrow(
     return false;
   }
 
+  const isRtl = isBlockVisuallyRtl(block, editor);
+  const towardContent = isRtl ? key === "ArrowLeft" : key === "ArrowRight";
+
   let syntaxSpan = getDirectSyntaxChild(block, spec.kind);
 
   if (syntaxSpan && syntaxSpan.contains(focusNode)) {
@@ -1924,14 +1974,14 @@ export function resolveBlockPrefixOnArrow(
     const caretInSpan = getLogicalCaretOffsetInNode(syntaxSpan, focusNode, focusOffset);
     const stopOffset = getPrefixStopOffset(rawText);
 
-    if (key === "ArrowRight" && caretInSpan >= stopOffset) {
+    if (towardContent && caretInSpan >= stopOffset) {
       const target = getContentStartTargetAfterSyntax(block, syntaxSpan);
       applyArrowTarget(sel, target.node, target.offset, shiftKey);
       syncLiveMarkdownSyntax(editor);
       return true;
     }
 
-    if (key === "ArrowLeft" && caretInSpan >= rawText.length && rawText.endsWith(" ")) {
+    if (!towardContent && caretInSpan >= rawText.length && rawText.endsWith(" ")) {
       const spanText = getSyntaxSpanFirstTextNode(syntaxSpan);
       if (spanText) {
         applyArrowTarget(sel, spanText, stopOffset, shiftKey);
@@ -1943,7 +1993,7 @@ export function resolveBlockPrefixOnArrow(
     return false;
   }
 
-  if (key === "ArrowRight") return false;
+  if (towardContent) return false;
 
   const contentScope = getEditableScope(block);
   const atContentStart = syntaxSpan
@@ -1983,16 +2033,27 @@ export function resolveBlockPrefixOnArrow(
 
 /**
  * Returns the closest `prefix`-mode block (`li` or `blockquote`) when `(clientX, clientY)` falls in
- * the left visual marker gutter (`•`, `1.`, `☐`, quote border) along the block's first visual line.
+ * the visual marker gutter (`•`, `1.`, `☐`, quote border) along the block's first visual line.
+ * Uses O(1) hit-testing via `elementFromPoint` and respects RTL block direction.
  */
 export function findPrefixBlockInGutter(
   editor: HTMLElement,
   clientX: number,
   clientY: number,
 ): HTMLElement | null {
-  const candidates = Array.from(editor.querySelectorAll("li, blockquote")) as HTMLElement[];
-  for (let i = candidates.length - 1; i >= 0; i -= 1) {
-    const block = candidates[i]!;
+  const probePoints: Array<[number, number]> = [
+    [clientX, clientY],
+    [clientX + 12, clientY],
+    [clientX - 12, clientY],
+  ];
+
+  const seen = new Set<HTMLElement>();
+  for (const [px, py] of probePoints) {
+    const hit = document.elementFromPoint(px, py);
+    const block = hit?.closest("li, blockquote") as HTMLElement | null;
+    if (!block || seen.has(block) || !editor.contains(block)) continue;
+    seen.add(block);
+
     if (isInsideTag(block, editor, ["pre"])) continue;
     const spec = getBlockSyntaxSpec(block);
     if (!spec || spec.revealMode !== "prefix") continue;
@@ -2018,24 +2079,33 @@ export function findPrefixBlockInGutter(
       contentRect = null;
     }
 
-    const scopeLeft =
-      scope !== block
-        ? scope.getBoundingClientRect().left
-        : blockRect.left + Number.parseFloat(getComputedStyle(block).paddingLeft || "0");
-    const contentLeft = contentRect ? contentRect.left : scopeLeft;
     const lineTop = contentRect ? contentRect.top : blockRect.top;
     const lineBottom = contentRect
       ? contentRect.bottom
       : Math.min(blockRect.bottom, blockRect.top + 32);
+    if (clientY < lineTop - 4 || clientY > lineBottom + 4) continue;
 
-    if (
-      clientY >= lineTop - 4 &&
-      clientY <= lineBottom + 4 &&
-      clientX >= blockRect.left - 8 &&
-      clientX < contentLeft - 2
-    ) {
-      return block;
+    const isRtl = isBlockVisuallyRtl(block, editor);
+    if (isRtl) {
+      const scopeRight =
+        scope !== block
+          ? scope.getBoundingClientRect().right
+          : blockRect.right - Number.parseFloat(getComputedStyle(block).paddingRight || "0");
+      const contentRight = contentRect ? contentRect.right : scopeRight;
+      if (clientX <= blockRect.right + 8 && clientX > contentRight + 2) {
+        return block;
+      }
+    } else {
+      const scopeLeft =
+        scope !== block
+          ? scope.getBoundingClientRect().left
+          : blockRect.left + Number.parseFloat(getComputedStyle(block).paddingLeft || "0");
+      const contentLeft = contentRect ? contentRect.left : scopeLeft;
+      if (clientX >= blockRect.left - 8 && clientX < contentLeft - 2) {
+        return block;
+      }
     }
   }
+
   return null;
 }

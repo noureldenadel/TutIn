@@ -47,8 +47,6 @@ export const INLINE_WRAPPER_TAGS = new Set([
 export const NOTE_IMAGE_BLOCK_ATTR = "data-note-image-block";
 export const NOTE_IMAGE_ALIGN_ATTR = "data-align";
 export const NOTE_IMAGE_TAIL_ATTR = "data-image-tail";
-export const NOTE_IMAGE_MAX_WIDTH = 288;
-export const NOTE_IMAGE_MAX_HEIGHT = 220;
 
 const STRONG_RTL_CHAR_RE =
   /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
@@ -66,6 +64,21 @@ export function detectTextBlockDirection(text: string): "ltr" | "rtl" | null {
     if (STRONG_LTR_CHAR_RE.test(ch)) return "ltr";
   }
   return null;
+}
+
+export function isBlockVisuallyRtl(block: HTMLElement | null, root: HTMLElement): boolean {
+  if (!block) return false;
+  const tag = block.tagName.toLowerCase();
+  if (tag === "pre" || tag === "code") return false;
+  const explicitDir = block.getAttribute("dir")?.trim().toLowerCase();
+  if (explicitDir === "rtl") return true;
+  if (explicitDir === "ltr") return false;
+  const detected = detectTextBlockDirection(getTextWithoutArtifacts(block));
+  if (detected !== null) return detected === "rtl";
+  if (typeof window !== "undefined" && root.isConnected) {
+    return window.getComputedStyle(block).direction === "rtl";
+  }
+  return false;
 }
 export const MD_SYNTAX_ATTR = "data-md-syntax";
 export const MD_ACTIVE_ATTR = "data-md-active";
@@ -155,14 +168,27 @@ export function stripZeroWidth(text: string): string {
   return text.replace(/\u200B/g, "");
 }
 
-export function getTextWithoutArtifacts(node: Node): string {
-  const clone = node.cloneNode(true) as HTMLElement | DocumentFragment;
-  if ("querySelectorAll" in clone) {
-    clone
-      .querySelectorAll(`[data-task-checkbox], [${MD_SYNTAX_ATTR}]`)
-      .forEach((el) => el.remove());
+function collectTextWithoutArtifacts(node: Node, out: string[]): void {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const val = node.nodeValue;
+    if (val) out.push(val);
+    return;
   }
-  return stripZeroWidth((clone.textContent || "").replace(/\u00A0/g, " "));
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const el = node as HTMLElement;
+    if (el.hasAttribute("data-task-checkbox") || el.hasAttribute(MD_SYNTAX_ATTR)) {
+      return;
+    }
+  }
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    collectTextWithoutArtifacts(child, out);
+  }
+}
+
+export function getTextWithoutArtifacts(node: Node): string {
+  const parts: string[] = [];
+  collectTextWithoutArtifacts(node, parts);
+  return stripZeroWidth(parts.join("").replace(/\u00A0/g, " "));
 }
 
 export function hasVisibleContent(el: HTMLElement): boolean {
@@ -185,6 +211,43 @@ export function ensureElementHasBreakIfEmpty(el: HTMLElement): void {
   if (!hasImg && !hasText && !el.querySelector("br")) {
     el.appendChild(document.createElement("br"));
   }
+}
+
+/**
+ * Normalizes `<pre><code>` children so line breaks are pure `\n` text and exactly one
+ * `<br data-code-eol="true">` sentinel exists iff `codeEl` is empty or ends with `\n`.
+ */
+export function syncCodeBlockEol(codeEl: HTMLElement): void {
+  const strayBrs = Array.from(codeEl.querySelectorAll("br:not([data-code-eol])"));
+  if (strayBrs.length > 0) {
+    const hasText = stripZeroWidth(codeEl.textContent || "").length > 0;
+    const hasSentinel = Boolean(codeEl.querySelector("br[data-code-eol]"));
+    strayBrs.forEach((br, idx) => {
+      if (!hasText && !hasSentinel && idx === 0 && strayBrs.length === 1) {
+        br.setAttribute("data-code-eol", "true");
+      } else {
+        br.replaceWith(document.createTextNode("\n"));
+      }
+    });
+  }
+
+  const rawText = stripZeroWidth(codeEl.textContent || "");
+  const needsSentinel = rawText.length === 0 || rawText.endsWith("\n");
+  const existingSentinels = Array.from(codeEl.querySelectorAll("br[data-code-eol]"));
+
+  if (!needsSentinel) {
+    existingSentinels.forEach((br) => br.remove());
+    return;
+  }
+
+  if (existingSentinels.length === 1 && existingSentinels[0] === codeEl.lastChild) {
+    return;
+  }
+
+  existingSentinels.forEach((br) => br.remove());
+  const eolBr = document.createElement("br");
+  eolBr.setAttribute("data-code-eol", "true");
+  codeEl.appendChild(eolBr);
 }
 
 export function cleanTrailingEmptyNodes(el: HTMLElement): void {
@@ -848,19 +911,32 @@ export function getLastDescendantTextNode(el: Node): Text | null {
   return null;
 }
 
+function isInsideIgnoredDescendant(node: Node, stopAt: HTMLElement): boolean {
+  let curr: Node | null = node.parentNode;
+  while (curr && curr !== stopAt) {
+    if (curr.nodeType === Node.ELEMENT_NODE) {
+      const el = curr as HTMLElement;
+      if (el.hasAttribute("data-task-checkbox") || el.hasAttribute(MD_SYNTAX_ATTR)) {
+        return true;
+      }
+    }
+    curr = curr.parentNode;
+  }
+  return false;
+}
+
 export function getFirstEditableTarget(el: HTMLElement): { node: Node; offset: number } {
   const target = el.hasAttribute("data-task") ? getTaskContentSpan(el) || el : el;
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   let curr: Node | null = walker.nextNode();
   while (curr) {
     if (curr.nodeType === Node.TEXT_NODE) {
-      const parentEl = curr.parentElement;
-      if (!parentEl?.closest(`[data-task-checkbox], [${MD_SYNTAX_ATTR}]`)) {
+      if (!isInsideIgnoredDescendant(curr, target)) {
         return { node: curr, offset: 0 };
       }
     } else if (curr.nodeType === Node.ELEMENT_NODE) {
       const ce = curr as HTMLElement;
-      if (ce.tagName === "BR") {
+      if (ce.tagName === "BR" && !isInsideIgnoredDescendant(ce, target)) {
         const parent = ce.parentNode || target;
         const idx = Array.prototype.indexOf.call(parent.childNodes, ce);
         return { node: parent, offset: Math.max(0, idx) };
@@ -1086,6 +1162,9 @@ function resolveRawOffsetForLogical(text: string, logicalOffset: number): number
 }
 
 export function getLogicalTextLength(root: Node): number {
+  if (root.nodeType === Node.TEXT_NODE) {
+    return countLogicalChars(root.nodeValue || "");
+  }
   let total = 0;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let curr = walker.nextNode();
@@ -1096,24 +1175,43 @@ export function getLogicalTextLength(root: Node): number {
   return total;
 }
 
+function accumulateLogicalBefore(
+  node: Node,
+  targetNode: Node,
+  targetOffset: number,
+  acc: { total: number; found: boolean },
+): void {
+  if (acc.found) return;
+  if (node === targetNode) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      acc.total += countLogicalChars((node.nodeValue || "").slice(0, targetOffset));
+    } else {
+      const limit = Math.max(0, Math.min(targetOffset, node.childNodes.length));
+      for (let i = 0; i < limit; i += 1) {
+        acc.total += getLogicalTextLength(node.childNodes[i]!);
+      }
+    }
+    acc.found = true;
+    return;
+  }
+  if (node.nodeType === Node.TEXT_NODE) {
+    acc.total += countLogicalChars(node.nodeValue || "");
+    return;
+  }
+  for (let child = node.firstChild; child && !acc.found; child = child.nextSibling) {
+    accumulateLogicalBefore(child, targetNode, targetOffset, acc);
+  }
+}
+
 export function getLogicalCaretOffsetInNode(
   root: Node,
   targetNode: Node | null,
   targetOffset: number,
 ): number {
-  if (!targetNode) return 0;
-  let total = 0;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let curr = walker.nextNode();
-  while (curr) {
-    const val = curr.nodeValue || "";
-    if (curr === targetNode) {
-      return total + countLogicalChars(val.slice(0, targetOffset));
-    }
-    total += countLogicalChars(val);
-    curr = walker.nextNode();
-  }
-  return total;
+  if (!targetNode || (targetNode !== root && !root.contains(targetNode))) return 0;
+  const acc = { total: 0, found: false };
+  accumulateLogicalBefore(root, targetNode, targetOffset, acc);
+  return acc.total;
 }
 
 export function placeCaretAtLogicalOffset(root: Node, targetOffset: number): boolean {
@@ -1151,15 +1249,54 @@ export function getCollapsedSelectionRange(editor: HTMLElement): Range | null {
   return range;
 }
 
+function isTransientBookmarkNode(node: Node | null): boolean {
+  if (!node) return false;
+  if (isMarkdownSyntaxNode(node)) return true;
+  if (node.nodeType === Node.TEXT_NODE) {
+    const val = node.nodeValue || "";
+    return val.length > 0 && stripZeroWidth(val).length === 0;
+  }
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const el = node as HTMLElement;
+    if (el.tagName === "BR" && el.hasAttribute("data-code-eol")) return true;
+    if (el.tagName === "P" && el.hasAttribute(NOTE_IMAGE_TAIL_ATTR) && !hasVisibleContent(el)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function countLogicalChildrenBefore(parent: Node, rawOffset: number): number {
   let logical = 0;
   const limit = Math.min(rawOffset, parent.childNodes.length);
   for (let i = 0; i < limit; i += 1) {
-    if (!isMarkdownSyntaxNode(parent.childNodes[i] ?? null)) {
+    if (!isTransientBookmarkNode(parent.childNodes[i] ?? null)) {
       logical += 1;
     }
   }
   return logical;
+}
+
+function resolveLogicalChildNode(parent: Node, logicalIdx: number): Node | null {
+  let seen = 0;
+  for (let i = 0; i < parent.childNodes.length; i += 1) {
+    const child = parent.childNodes[i]!;
+    if (isTransientBookmarkNode(child)) continue;
+    if (seen === logicalIdx) return child;
+    seen += 1;
+  }
+  return null;
+}
+
+function resolveLogicalChildOffset(parent: Node, logicalOffset: number): number {
+  if (logicalOffset <= 0) return 0;
+  let seen = 0;
+  for (let i = 0; i < parent.childNodes.length; i += 1) {
+    if (isTransientBookmarkNode(parent.childNodes[i] ?? null)) continue;
+    seen += 1;
+    if (seen >= logicalOffset) return i + 1;
+  }
+  return parent.childNodes.length;
 }
 
 function serializeBookmarkPoint(
@@ -1185,7 +1322,7 @@ function serializeBookmarkPoint(
         offset = lastText.nodeValue?.length ?? 0;
       } else {
         curr = targetScope;
-        offset = countLogicalChildrenBefore(targetScope, targetScope.childNodes.length);
+        offset = targetScope.childNodes.length;
       }
     } else {
       const target = getFirstEditableTarget(parent);
@@ -1194,7 +1331,17 @@ function serializeBookmarkPoint(
     }
   }
 
-  if (curr.nodeType === Node.ELEMENT_NODE) {
+  // Promote caret inside transient ZWS-only text nodes or empty image-tail paragraphs to parent boundary
+  if (curr !== root && isTransientBookmarkNode(curr) && curr.parentNode) {
+    const parent = curr.parentNode;
+    const idx = Array.prototype.indexOf.call(parent.childNodes, curr);
+    curr = parent;
+    offset = Math.max(0, idx);
+  }
+
+  if (curr.nodeType === Node.TEXT_NODE) {
+    offset = countLogicalChars((curr.nodeValue || "").slice(0, offset));
+  } else if (curr.nodeType === Node.ELEMENT_NODE) {
     offset = countLogicalChildrenBefore(curr, offset);
   }
 
@@ -1209,7 +1356,7 @@ function serializeBookmarkPoint(
         found = true;
         break;
       }
-      if (!isMarkdownSyntaxNode(child)) {
+      if (!isTransientBookmarkNode(child)) {
         logicalIdx += 1;
       }
     }
@@ -1227,15 +1374,19 @@ function resolveBookmarkPoint(
 ): { node: Node; offset: number } {
   let curr: Node = root;
   for (const idx of path) {
-    const next = curr.childNodes[idx];
+    const next = resolveLogicalChildNode(curr, idx);
     if (!next) {
-      return { node: curr, offset: Math.min(idx, curr.childNodes.length) };
+      return { node: curr, offset: resolveLogicalChildOffset(curr, idx) };
     }
     curr = next;
   }
-  const maxOffset =
-    curr.nodeType === Node.TEXT_NODE ? (curr.nodeValue?.length ?? 0) : curr.childNodes.length;
-  return { node: curr, offset: Math.max(0, Math.min(offset, maxOffset)) };
+  if (curr.nodeType === Node.TEXT_NODE) {
+    return {
+      node: curr,
+      offset: resolveRawOffsetForLogical(curr.nodeValue || "", Math.max(0, offset)),
+    };
+  }
+  return { node: curr, offset: resolveLogicalChildOffset(curr, Math.max(0, offset)) };
 }
 
 /**
@@ -1874,14 +2025,49 @@ export function normalizePasteSelectionRange(
   return { range, wasSpilledToNextBlock: false };
 }
 
+function serializeCleanPlainText(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return stripZeroWidth(node.nodeValue ?? "");
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return "";
+  const el = node as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  if (tag === "br") return "\n";
+  if (tag === "hr") return "---";
+  if (tag === "input" || tag === "img") return "";
+
+  const parts: string[] = [];
+  let prevWasBlock = false;
+  for (let child = el.firstChild; child; child = child.nextSibling) {
+    const childTag =
+      child.nodeType === Node.ELEMENT_NODE ? (child as HTMLElement).tagName.toLowerCase() : "";
+    const isBlock =
+      childTag.length > 0 &&
+      (BLOCK_TAG_SET.has(childTag) ||
+        childTag === "ul" ||
+        childTag === "ol" ||
+        childTag === "hr" ||
+        childTag === "table" ||
+        childTag === "tr");
+    const text = serializeCleanPlainText(child);
+    if (parts.length > 0 && (isBlock || prevWasBlock) && text.length > 0) {
+      if (!parts[parts.length - 1]!.endsWith("\n")) {
+        parts.push("\n");
+      }
+    }
+    if (text.length > 0) {
+      parts.push(text);
+    }
+    prevWasBlock = isBlock;
+  }
+  return parts.join("");
+}
+
 /**
  * Serializes a selected note range (text, rich formatting, and inline/vault images)
  * into clean `text/html` + `text/plain` clipboard strings.
  */
-export function extractRangeClipboardPayload(
-  range: Range,
-  selectionPlainText?: string,
-): ClipboardRangePayload {
+export function extractRangeClipboardPayload(range: Range): ClipboardRangePayload {
   const div = document.createElement("div");
   div.appendChild(range.cloneContents());
   pruneEmptyCloneBoundaries(div);
@@ -1904,17 +2090,7 @@ export function extractRangeClipboardPayload(
   });
 
   const html = div.innerHTML.replace(/\u200B/g, "");
-  const cleanSelectionText = selectionPlainText ? selectionPlainText.replace(/\u200B/g, "") : "";
-  const fallbackPlain = Array.from(div.childNodes)
-    .map((node) => {
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        return ((node as HTMLElement).textContent ?? "").replace(/\u200B/g, "");
-      }
-      return (node.nodeValue ?? "").replace(/\u200B/g, "");
-    })
-    .filter((part, idx, arr) => part.length > 0 || (idx > 0 && idx < arr.length - 1))
-    .join("\n");
-  const plain = cleanSelectionText || fallbackPlain;
+  const plain = serializeCleanPlainText(div);
   const hasContent = plain.trim().length > 0 || Boolean(div.querySelector("img, hr"));
   return { html, plain, hasContent };
 }
@@ -1937,6 +2113,9 @@ export function sanitizeClipboardHtml(rawHtml: string): string {
   doc.body
     .querySelectorAll("script, style, noscript, iframe, object, embed, meta, link, title, svg")
     .forEach((node) => node.remove());
+  // Strip live markdown syntax and transient code-eol markers BEFORE unwrapping generic <span> elements.
+  stripLiveSyntaxArtifacts(doc.body);
+  doc.body.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
 
   const sanitizeChildren = (parent: HTMLElement): void => {
     const children = Array.from(parent.childNodes);
@@ -2101,7 +2280,6 @@ export function sanitizeClipboardHtml(rawHtml: string): string {
   sanitizeChildren(doc.body);
   normalizeListStructure(doc.body);
   unwrapParagraphsInListItems(doc.body);
-  stripLiveSyntaxArtifacts(doc.body);
   pruneEmptyCloneBoundaries(doc.body);
   return doc.body.innerHTML.trim();
 }
@@ -2238,12 +2416,8 @@ const SAFE_STORED_NOTE_TAGS = new Set([
 const SAFE_STORED_ATTRS = new Set([
   "alt",
   "checked",
-  "class",
-  "contenteditable",
   "data-align",
   "data-checked",
-  "data-code-eol",
-  "data-image-tail",
   "data-lang",
   "data-md-bullet",
   "data-md-delim",
@@ -2288,6 +2462,9 @@ export function sanitizeStoredNoteHtml(rawHtml: string): string {
       "script, style, noscript, iframe, object, embed, meta, link, title, base, form, svg, math",
     )
     .forEach((node) => node.remove());
+  // Strip transient live-syntax spans and code-eol markers BEFORE unwrapping generic <span> elements.
+  stripLiveSyntaxArtifacts(doc.body);
+  doc.body.querySelectorAll("br[data-code-eol]").forEach((br) => br.remove());
 
   const sanitizeNodeTree = (parent: HTMLElement): void => {
     for (const child of Array.from(parent.childNodes)) {
@@ -2366,13 +2543,16 @@ export function sanitizeStoredNoteHtml(rawHtml: string): string {
           el.removeAttribute(attr.name);
         }
       }
+
+      if (tag === "input" && el.hasAttribute("data-task-checkbox")) {
+        el.setAttribute("contenteditable", "false");
+      }
     }
   };
 
   sanitizeNodeTree(doc.body);
   normalizeListStructure(doc.body);
   unwrapParagraphsInListItems(doc.body);
-  stripLiveSyntaxArtifacts(doc.body);
   convertStandaloneHrLines(doc.body);
   syncImageBlockAlignments(doc.body);
 

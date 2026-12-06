@@ -1,0 +1,305 @@
+:root {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "Fira Code", Consolas, monospace;
+  --background: oklch(0.968 0 0);
+  --foreground: oklch(0.185 0 0);
+  --card: oklch(0.994 0 0);
+  --secondary: oklch(0.93 0 0);
+  --muted-foreground: oklch(0.5 0 0);
+  --border: oklch(0.89 0 0);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.162 0 0);
+    --foreground: oklch(0.955 0 0);
+    --card: oklch(0.204 0 0);
+    --secondary: oklch(0.25 0 0);
+    --muted-foreground: oklch(0.69 0 0);
+    --border: oklch(1 0 0 / 0.105);
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+body {
+  width: 288px;
+  padding: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Header */
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dot-logo {
+  width: 20px;
+  height: 20px;
+  color: var(--foreground);
+  flex-shrink: 0;
+}
+
+.dot-logo circle {
+  transition: opacity 200ms ease;
+}
+
+.brand h1 {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.icon-btn {
+  appearance: none;
+  border: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--secondary);
+  color: var(--foreground);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.icon-btn:hover {
+  opacity: 0.82;
+}
+
+.icon-btn:focus-visible {
+  outline: none;
+}
+
+.icon-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Tile Grid */
+.tile-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tile {
+  appearance: none;
+  border: 0;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--foreground);
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 6px;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.tile:hover {
+  background: var(--secondary);
+}
+
+.tile:focus-visible {
+  outline: none;
+}
+
+.tile svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.tile span {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.tile[aria-checked="false"] {
+  opacity: 0.42;
+}
+
+.tile-wide {
+  grid-column: span 3;
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 7px 10px;
+}
+
+.tile-label {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.tile-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Inline Speed Stepper */
+.speed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--secondary);
+}
+
+.sp-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.sp-btn:hover {
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.sp-btn:focus-visible {
+  outline: none;
+}
+
+.sp-btn svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.2;
+}
+
+.sp-val {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 3px;
+  cursor: text;
+}
+
+#speedInput {
+  width: 28px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: text;
+}
+
+.sp-val span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  margin-left: 1px;
+}
+
+.scope-btn {
+  appearance: none;
+  border: 0;
+  height: 24px;
+  min-width: 34px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.scope-btn:hover {
+  opacity: 0.82;
+}
+
+.scope-btn:focus-visible {
+  outline: none;
+}
+
+/* Screenshot Segmented Control */
+.seg {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--secondary);
+}
+
+.seg button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.seg button:hover {
+  color: var(--foreground);
+}
+
+.seg button:focus-visible {
+  outline: none;
+}
+
+.seg button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+}

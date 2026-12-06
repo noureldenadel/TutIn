@@ -245,11 +245,10 @@ export function useCanvasCamera({
       const logDiff = tarLogZ - curLogZ;
       const posDiff = Math.hypot(tar.x - cur.x, tar.y - cur.y);
 
-      const reducedMotion =
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-      if (reducedMotion || (Math.abs(logDiff) <= LOG_ZOOM_EPSILON && posDiff <= PAN_EPSILON)) {
+      if (
+        reducedMotionRef.current ||
+        (Math.abs(logDiff) <= LOG_ZOOM_EPSILON && posDiff <= PAN_EPSILON)
+      ) {
         const snapped = { ...tar };
         currentRef.current = snapped;
         applyDomFrame(snapped, false);
@@ -306,8 +305,20 @@ export function useCanvasCamera({
     applyDomFrame(currentRef.current, true);
   }, [applyDomFrame]);
 
+  const reducedMotionRef = useRef(
+    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotionRef.current = mql.matches;
+    const onChange = (e: MediaQueryListEvent) => {
+      reducedMotionRef.current = e.matches;
+    };
+    mql.addEventListener("change", onChange);
     return () => {
+      mql.removeEventListener("change", onChange);
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -375,6 +386,10 @@ export function useCanvasCamera({
     ) => {
       targetRef.current = nextTar;
       if (opts?.animate === false || opts?.profile === "instant") {
+        if (rafIdRef.current !== null) {
+          cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = null;
+        }
         currentRef.current = { ...nextTar };
         setInteractingDom(true);
         applyDomFrame(nextTar, false);

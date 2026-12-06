@@ -19,6 +19,7 @@
 
 @theme inline {
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "Fira Code", Consolas, monospace;
   --radius-sm: 0.25rem;
   --radius-md: 0.375rem;
   --radius-lg: 0.5rem;
@@ -390,6 +391,11 @@ html.theme-transitioning *::after {
   pointer-events: none;
 }
 
+.note-editor ::selection,
+.note-content ::selection {
+  background-color: color-mix(in oklab, var(--color-primary) 22%, transparent);
+}
+
 .note-editor img,
 .note-content img {
   display: block;
@@ -405,27 +411,6 @@ html.theme-transitioning *::after {
   transition:
     box-shadow 0.15s ease,
     opacity 0.15s ease;
-}
-
-/* Keep inline screenshots aspect-capped when scaling canvas cards */
-.canvas-card-note .note-editor img,
-.canvas-card-note .note-content img {
-  max-width: min(100%, var(--note-image-max-width, 288px));
-  max-height: var(--note-image-max-height, 220px);
-}
-
-.canvas-card-note
-  .note-content
-  > :is(ul:not([data-task-list="true"]), ol)
-  > li
-  > :is(div, p):has(> img),
-.canvas-card-note
-  .note-editor
-  > :is(ul:not([data-task-list="true"]), ol)
-  > li:not([data-md-active="true"])
-  > :is(div, p):has(> img) {
-  margin-inline-start: calc(var(--note-list-indent, 1.25em) * -1) !important;
-  width: calc(100% + var(--note-list-indent, 1.25em));
 }
 
 .note-editor [data-note-image-block="true"],
@@ -475,6 +460,7 @@ html.theme-transitioning *::after {
   background-color: color-mix(in oklch, var(--color-primary) 28%, transparent);
 }
 
+.note-editor > [data-note-image-block="true"]:last-child,
 .note-content > [data-note-image-block="true"]:last-child {
   padding-bottom: 0;
 }
@@ -566,11 +552,6 @@ html.theme-transitioning *::after {
   margin: 0.6em 0;
 }
 
-.note-editor li > :is(ul, ol),
-.note-content li > :is(ul, ol) {
-  margin: 0.28em 0;
-}
-
 .note-editor :is(ul, ol) :is(ul, ol),
 .note-content :is(ul, ol) :is(ul, ol) {
   margin: 2px 0;
@@ -582,6 +563,8 @@ html.theme-transitioning *::after {
   margin: 0.3em 0;
   padding-inline-start: var(--note-list-indent);
   position: relative;
+  unicode-bidi: plaintext;
+  text-align: start;
 }
 
 .note-editor ul:not([data-task-list="true"]) > li,
@@ -591,7 +574,7 @@ html.theme-transitioning *::after {
 
 .note-editor ol > li,
 .note-content ol > li {
-  --note-list-indent: 1.8em;
+  --note-list-indent: 2.1em;
 }
 
 .note-editor [data-md-syntax] {
@@ -599,6 +582,8 @@ html.theme-transitioning *::after {
   font-weight: 400;
   font-style: normal;
   letter-spacing: normal;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
 }
 
 .note-editor
@@ -800,8 +785,8 @@ html.theme-transitioning *::after {
   line-height: 1.4;
 }
 
-.note-editor :is(h1, h2, h3, h4, h5, h6) *:not(code):not(kbd),
-.note-content :is(h1, h2, h3, h4, h5, h6) *:not(code):not(kbd) {
+.note-editor :is(h1, h2, h3, h4, h5, h6) *:not(code):not(kbd):not(sub):not(sup),
+.note-content :is(h1, h2, h3, h4, h5, h6) *:not(code):not(kbd):not(sub):not(sup) {
   font-size: inherit;
   line-height: inherit;
   letter-spacing: inherit;
@@ -851,10 +836,30 @@ html.theme-transitioning *::after {
 .note-editor code,
 .note-content code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
-  background: var(--color-secondary);
-  padding: 0.15em 0.35em;
+  font-size: 0.875em;
+  background: color-mix(in oklab, var(--color-foreground) 6%, transparent);
+  border: 1px solid color-mix(in oklab, var(--color-border) 65%, transparent);
+  padding: 0.1em 0.35em;
   border-radius: 4px;
+  color: var(--color-foreground);
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  overflow-wrap: anywhere;
+}
+
+.note-editor kbd,
+.note-content kbd {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  padding: 0.1em 0.38em;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--color-foreground) 5%, transparent);
+  border: 1px solid var(--color-border);
+  box-shadow: inset 0 -1px 0 var(--color-border);
   color: var(--color-foreground);
 }
 
@@ -870,34 +875,43 @@ html.theme-transitioning *::after {
 
 .note-editor pre,
 .note-content pre {
-  background: var(--color-secondary);
+  background: color-mix(in oklab, var(--color-foreground) 5%, transparent);
+  border: 1px solid color-mix(in oklab, var(--color-border) 75%, transparent);
   border-radius: 6px;
-  padding: 0.55em 0.75em;
+  padding: 0.6em 0.8em;
   margin: 0.65em 0;
-  overflow-x: auto;
+  overflow-x: hidden;
   font-family: var(--font-mono);
   font-size: 0.86em;
   line-height: 1.55;
   color: var(--color-foreground);
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  tab-size: 2;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 .note-editor pre code,
 .note-content pre code {
   background: transparent;
+  border: none;
   padding: 0;
   border-radius: 0;
   font-size: inherit;
   color: inherit;
   display: block;
+  overflow-wrap: inherit;
 }
 
 .note-editor pre code[data-lang]:not([data-lang=""])::before,
 .note-content pre code[data-lang]:not([data-lang=""])::before {
   content: attr(data-lang);
   display: block;
-  text-align: right;
+  text-align: end;
   font-size: 0.82em;
   text-transform: lowercase;
   color: var(--color-muted-foreground);
@@ -918,6 +932,28 @@ html.theme-transitioning *::after {
   color: color-mix(in oklab, var(--color-muted-foreground) 68%, transparent);
 }
 
+.note-editor table,
+.note-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.9em;
+}
+
+.note-editor :is(th, td),
+.note-content :is(th, td) {
+  border: 1px solid var(--color-border);
+  padding: 0.35em 0.6em;
+  text-align: start;
+  vertical-align: top;
+}
+
+.note-editor th,
+.note-content th {
+  font-weight: 600;
+  background: color-mix(in oklab, var(--color-foreground) 4.5%, transparent);
+}
+
 ::highlight(tutin-spelling-error) {
   text-decoration: underline wavy var(--destructive);
   text-decoration-thickness: from-font;
@@ -931,6 +967,10 @@ html.theme-transitioning *::after {
   text-decoration-color: color-mix(in oklab, var(--color-primary) 45%, transparent);
   text-underline-offset: 2px;
   cursor: pointer;
+}
+
+.note-editor a[data-md-active="true"] {
+  text-decoration: none;
 }
 
 .no-spinner::-webkit-inner-spin-button,
