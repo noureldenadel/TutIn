@@ -7,7 +7,11 @@ import {
   type DubVoiceEngine,
   type DubVoiceGender,
 } from "@/lib/app-settings";
-import { fetchCourseCurriculum, type DubTrackMeta, type SubtitleSource } from "@/lib/course-lessons";
+import {
+  fetchCourseCurriculum,
+  type DubTrackMeta,
+  type SubtitleSource,
+} from "@/lib/course-lessons";
 import { getLanguageLabel, normalizeLanguageCode } from "@/lib/languages";
 
 export type { DubTrackMeta };
@@ -765,24 +769,6 @@ export async function setSubtitleTrackMaster(
   return data.subtitleSources ?? [];
 }
 
-export async function deleteDubTrack(
-  videoId: string,
-  lang: string,
-  courseId?: string,
-): Promise<DubTrackMeta[]> {
-  const res = await fetch(
-    apiUrl(`/api/dub/video/${encodeURIComponent(videoId)}?lang=${encodeURIComponent(lang)}`),
-    { method: "DELETE" },
-  );
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || "Failed to delete dub track");
-  }
-  const data = (await res.json()) as { tracks?: DubTrackMeta[] };
-  notifyDubUpdated(videoId, courseId);
-  return data.tracks ?? [];
-}
-
 export async function setSubtitleTrackSource(
   videoId: string,
   trackId: string | null,
@@ -800,24 +786,6 @@ export async function setSubtitleTrackSource(
   const data = (await res.json()) as { subtitleSources?: SubtitleSource[] };
   notifyTranscriptUpdated(videoId, courseId);
   return data.subtitleSources ?? [];
-}
-
-export async function deleteDubTrack(
-  videoId: string,
-  lang: string,
-  courseId?: string,
-): Promise<DubTrackMeta[]> {
-  const res = await fetch(
-    apiUrl(`/api/dub/video/${encodeURIComponent(videoId)}?lang=${encodeURIComponent(lang)}`),
-    { method: "DELETE" },
-  );
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || "Failed to delete dub track");
-  }
-  const data = (await res.json()) as { tracks?: DubTrackMeta[] };
-  notifyDubUpdated(videoId, courseId);
-  return data.tracks ?? [];
 }
 
 export async function deleteSubtitleTrack(

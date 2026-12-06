@@ -22,11 +22,9 @@
   - **YouTube:** Import a playlist or video stream URL with metadata lookup.
   - **Google Drive & External Course:** Save external course links with manual lesson/duration tracking (`HH:MM`).
 - **Course Card Menu (`...`):**
-  - **Edit details:** Update title, instructor, spoken language, tags, custom cover artwork (or revert to generated vector art), and external link progress.
-  - **Curriculum / Manage (`/manage/$courseId`):** Reorder or rename lessons/modules, upload `.srt`/`.vtt` subtitle files per video, or run a folder rescan.
-  - **Rescan folder (`SyncPreviewModal`):** Compare disk contents against SQLite to repair moved file paths, detect missing durations, and review `.tutin/` vault notes/subtitles/dubs/summaries/canvas changes.
-  - **Show in Explorer:** Opens the local course folder directly in your OS file manager.
-  - **Open canvas (`/canvas/$courseId`):** Launches the course whiteboard directly.
+  - **Canvas (`/canvas/$courseId`):** Launches the course whiteboard directly for any local, YouTube, Google Drive, or External course.
+  - **Manage (`/manage/$courseId`) / Edit details:** Video courses open **Manage** to edit details (`Edit`), reorder or rename lessons/modules, manage `.srt`/`.vtt`/dub tracks, or run **Sync** (`SyncPreviewModal` for local folders); External courses keep 1-click **Edit details** in the card menu.
+  - **Show in Explorer:** Opens the course's local folder (or `.tutin/` online vault folder) in your OS file manager (disabled with a `"No local folder linked"` tooltip if no folder is linked yet).
 
 ---
 
@@ -70,6 +68,6 @@
 - **AI & APIs:** Select Whisper transcription device/model and store OpenRouter + Google API keys for dialect translation, YouTube, and Google Drive intake.
 - **Voice:** Configure default AI dubbing engine (`Neural · Fast` vs `Clone`), neural gender (`Male` / `Female`), background audio (`Off` vs `Music & SFX`), cloning compute device (`Auto` / `GPU` / `CPU`), idle VRAM unload toggle, and view local AI model disk usage.
 - **Shortcuts:** Toggle playback shortcuts and inspect Player, Canvas, Notes Editor, and Global (`Ctrl+K` command search) keybindings.
-- **Data:** View SQLite note/course counts, **Export** full workspace JSON (`courses`, `modules`, `videos`, `notes`, `analytics`, `roadmaps`, `settings`, Canvas v2 boards), **Import** backups, or **Reset** local workspace data safely.
+- **Data:** Configure your **Online courses folder** (AppData default or a custom folder for portable `.tutin/` YouTube, Google Drive, and External vaults, with safe relocation of existing courses), view SQLite note/course counts, **Export** full workspace JSON (`courses`, `modules`, `videos`, `notes`, `analytics`, `roadmaps`, `settings`, Canvas v2 boards), **Import** backups, or **Reset** local workspace data safely.
 - **About:** View current build (`TutIn v8.0 Beta` / `8.0.0-beta`) and replay the 4-step **Welcome guide** anytime.
 

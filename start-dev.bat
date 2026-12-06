@@ -69,10 +69,11 @@ if not exist "client\node_modules\" (
     echo.
 )
 
-:: 4. Start backend API + Vite client and open browser
+:: 4. Start backend API + Vite client and open browser once both are ready
 echo [INFO] Starting TutIn v8.0 Beta server (:9474) and client (:5173)...
+echo [INFO] Browser will open automatically once both servers are ready.
 echo.
-start "" /b cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:5173"
+start "" /b node -e "const http=require('node:http'),{spawn}=require('node:child_process');const ping=(u)=>new Promise((ok)=>{const r=http.get(u,{timeout:3000},(res)=>{res.resume();ok(res.statusCode>=200&&res.statusCode<400)});r.on('error',()=>ok(false));r.on('timeout',()=>{r.destroy();ok(false)})});(async()=>{const end=Date.now()+90000;while(Date.now()<end){if(await ping('http://127.0.0.1:9474/api/health')&&await ping('http://127.0.0.1:5173/')){console.log('[INFO] Servers ready. Opening http://127.0.0.1:5173 ...');spawn('cmd.exe',['/c','start','','http://127.0.0.1:5173'],{windowsHide:true,stdio:'ignore',detached:true}).unref();return}await new Promise((r)=>setTimeout(r,500))}console.log('[WARN] Timed out waiting for servers. Open http://127.0.0.1:5173 manually once ready.')})();"
 call npm start
 
 pause

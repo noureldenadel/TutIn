@@ -105,7 +105,7 @@ export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search notes"
-            className="h-8 w-full rounded-lg bg-secondary/75 pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground outline-none focus:ring-1 focus:ring-primary"
+            className="h-8 w-full rounded-lg bg-secondary/75 pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground outline-none"
           />
         </div>
 

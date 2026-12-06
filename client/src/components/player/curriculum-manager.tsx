@@ -6,8 +6,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
-  FolderOpen,
-  LayoutGrid,
+  LayoutDashboard,
   Loader2,
   Mic,
   Pencil,
@@ -86,7 +85,6 @@ import {
   fetchCourseById,
   generateId,
   isDirectLinkCourse,
-  openFolderInExplorer,
   type Course,
 } from "@/lib/courses";
 import { cn } from "@/lib/utils";
@@ -490,11 +488,7 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
     return map;
   }, [modules]);
 
-  const canSync =
-    !isDirectLinkCourse(course) &&
-    course.sourceType !== "google-drive" &&
-    course.sourceType !== "drive" &&
-    Boolean(course.folderPath || course.youtubePlaylistId || course.courseUrl);
+  const canSync = course.sourceType === "local" && Boolean(course.folderPath);
 
   const handleAddModule = async () => {
     const title = newModuleTitle.trim();
@@ -744,20 +738,6 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">
-          {course.folderPath && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                void openFolderInExplorer(course.folderPath!);
-              }}
-              className="rounded-md text-muted-foreground"
-              title="Show in Explorer"
-            >
-              <FolderOpen className="size-4" /> Folder
-            </Button>
-          )}
           {canSync && (
             <Button
               type="button"
@@ -780,7 +760,7 @@ export function CurriculumManager({ course: initialCourse }: { course: Course })
           </Button>
           <Button asChild variant="secondary" size="sm" className="rounded-md">
             <Link to="/canvas/$courseId" params={{ courseId: course.id }}>
-              <LayoutGrid className="size-4" /> Canvas
+              <LayoutDashboard className="size-4" /> Canvas
             </Link>
           </Button>
           <Button asChild size="sm" className="rounded-md">

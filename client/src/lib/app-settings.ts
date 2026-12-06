@@ -1,7 +1,6 @@
 import { apiRequest } from "@/lib/api";
 
 export type ThemeMode = "light" | "dark" | "system";
-export type ThemePreset = "obsidian" | "zinc" | "neutral" | "stone" | "graphite" | "classic";
 export type ComputeDevice = "auto" | "gpu" | "cpu";
 export type WhisperModelPreset = "whisper-base" | "whisper-small" | "faster-whisper-large-v3-turbo";
 export type DubVoiceEngine = "neural" | "clone";
@@ -20,75 +19,8 @@ export interface CaptionPosition {
   y: number;
 }
 
-export interface ThemePresetOption {
-  id: ThemePreset;
-  label: string;
-  hint: string;
-  lightSwatch: readonly [string, string, string];
-  darkSwatch: readonly [string, string, string];
-}
-
-export const THEME_PRESETS: readonly ThemePresetOption[] = [
-  {
-    id: "obsidian",
-    label: "Obsidian",
-    hint: "Cool slate · Linear style",
-    lightSwatch: ["#e7eaed", "#f1f3f6", "#fcfdfe"],
-    darkSwatch: ["#0c0d10", "#14161a", "#e7eaed"],
-  },
-  {
-    id: "zinc",
-    label: "Zinc",
-    hint: "Cool metal · shadcn style",
-    lightSwatch: ["#ebebee", "#f5f5f6", "#fdfdfe"],
-    darkSwatch: ["#0f0f11", "#18181b", "#eaeaed"],
-  },
-  {
-    id: "neutral",
-    label: "Neutral",
-    hint: "Pure grey · Vercel style",
-    lightSwatch: ["#ebebeb", "#f4f4f4", "#fdfdfd"],
-    darkSwatch: ["#0e0e0e", "#171717", "#e9e9e9"],
-  },
-  {
-    id: "stone",
-    label: "Stone",
-    hint: "Warm paper · Notion style",
-    lightSwatch: ["#eceae6", "#f5f3f0", "#fdfcfa"],
-    darkSwatch: ["#161513", "#201e1c", "#e8e6e2"],
-  },
-  {
-    id: "graphite",
-    label: "Graphite",
-    hint: "Studio charcoal · macOS style",
-    lightSwatch: ["#e8eaec", "#f1f2f4", "#fcfcfd"],
-    darkSwatch: ["#18191b", "#212325", "#e9ebed"],
-  },
-  {
-    id: "classic",
-    label: "Classic",
-    hint: "Previous TutIn greyscale",
-    lightSwatch: ["#f0f1f2", "#fafafb", "#fdfefe"],
-    darkSwatch: ["#131416", "#1c1d20", "#bbbec2"],
-  },
-];
-
-export const THEME_PRESET_STORAGE_KEY = "tutin-theme-preset";
-
-export function isThemePreset(value: unknown): value is ThemePreset {
-  return (
-    value === "obsidian" ||
-    value === "zinc" ||
-    value === "neutral" ||
-    value === "stone" ||
-    value === "graphite" ||
-    value === "classic"
-  );
-}
-
 export interface AppSettings {
   theme: ThemeMode;
-  themePreset: ThemePreset;
   autoPlay: boolean;
   resumePlayback: boolean;
   autoMarkCompleteAt: 90 | 95 | 100;
@@ -124,6 +56,7 @@ export interface AppSettings {
   canvasBoardLayout: CanvasBoardLayoutMode;
   canvasCardLayout: CanvasArtboardCardLayout;
   canvasColorByModule: boolean;
+  onlineCoursesFolder: string;
 }
 
 export interface CourseUiPrefs {
@@ -168,7 +101,6 @@ export const DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini";
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: "system",
-  themePreset: "obsidian",
   autoPlay: true,
   resumePlayback: true,
   autoMarkCompleteAt: 95,
@@ -204,6 +136,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   canvasBoardLayout: "module-rows",
   canvasCardLayout: "columns",
   canvasColorByModule: true,
+  onlineCoursesFolder: "",
 };
 
 function sanitizeCaptionPosition(raw: unknown): CaptionPosition | null {
@@ -240,10 +173,6 @@ function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSett
     raw.theme === "light" || raw.theme === "dark" || raw.theme === "system"
       ? raw.theme
       : DEFAULT_APP_SETTINGS.theme;
-
-  const themePreset: ThemePreset = isThemePreset(raw.themePreset)
-    ? raw.themePreset
-    : DEFAULT_APP_SETTINGS.themePreset;
 
   const computeDevice: ComputeDevice =
     raw.computeDevice === "auto" || raw.computeDevice === "gpu" || raw.computeDevice === "cpu"
@@ -289,7 +218,6 @@ function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSett
 
   return {
     theme,
-    themePreset,
     autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULT_APP_SETTINGS.autoPlay,
     resumePlayback:
       typeof raw.resumePlayback === "boolean"
@@ -416,6 +344,8 @@ function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSett
       typeof raw.canvasColorByModule === "boolean"
         ? raw.canvasColorByModule
         : DEFAULT_APP_SETTINGS.canvasColorByModule,
+    onlineCoursesFolder:
+      typeof raw.onlineCoursesFolder === "string" ? raw.onlineCoursesFolder.trim() : "",
   };
 }
 
@@ -425,10 +355,6 @@ export function readAppSettings(): AppSettings {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as Partial<AppSettings>) : {};
     const sanitized = sanitizeSettings(parsed);
-    if (!parsed.themePreset) {
-      const storedPreset = window.localStorage.getItem(THEME_PRESET_STORAGE_KEY);
-      if (isThemePreset(storedPreset)) sanitized.themePreset = storedPreset;
-    }
     // Migrate legacy standalone Google/YouTube/Drive keys written before consolidation
     if (!sanitized.googleApiKey) {
       const legacyKey =
@@ -443,16 +369,16 @@ export function readAppSettings(): AppSettings {
   }
 }
 
-function flushPendingServerSettingsSync(): void {
-  if (typeof window === "undefined") return;
+export function flushPendingServerSettingsSync(): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
   if (pendingSyncTimer !== null) {
     window.clearTimeout(pendingSyncTimer);
     pendingSyncTimer = null;
   }
   const snapshot = pendingSyncSnapshot;
   pendingSyncSnapshot = null;
-  if (!snapshot) return;
-  void apiRequest("/api/settings", {
+  if (!snapshot) return Promise.resolve();
+  return apiRequest("/api/settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     keepalive: true,
@@ -460,7 +386,7 @@ function flushPendingServerSettingsSync(): void {
       appSettings: snapshot,
       ...snapshot,
     }),
-  });
+  }).then(() => undefined);
 }
 
 function flushPendingCoursePrefsSync(): void {
@@ -551,7 +477,6 @@ export function writeAppSettings(next: AppSettings, options?: { skipServerSync?:
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
-    window.localStorage.setItem(THEME_PRESET_STORAGE_KEY, sanitized.themePreset);
     const trimmedGoogleKey = sanitized.googleApiKey.trim();
     if (trimmedGoogleKey) {
       window.localStorage.setItem(GOOGLE_API_KEY_STORAGE, trimmedGoogleKey);
@@ -787,9 +712,6 @@ export async function hydrateAppSettingsFromServer(force = false): Promise<AppSe
         ...(typeof serverData["theme"] === "string"
           ? { theme: serverData["theme"] as ThemeMode }
           : {}),
-        ...(isThemePreset(serverData["themePreset"])
-          ? { themePreset: serverData["themePreset"] }
-          : {}),
         ...(typeof serverData["autoPlay"] === "boolean"
           ? { autoPlay: serverData["autoPlay"] }
           : {}),
@@ -884,6 +806,9 @@ export async function hydrateAppSettingsFromServer(force = false): Promise<AppSe
           : {}),
         ...("captionPosition" in serverData
           ? { captionPosition: sanitizeCaptionPosition(serverData["captionPosition"]) }
+          : {}),
+        ...(typeof serverData["onlineCoursesFolder"] === "string"
+          ? { onlineCoursesFolder: serverData["onlineCoursesFolder"] }
           : {}),
       });
 

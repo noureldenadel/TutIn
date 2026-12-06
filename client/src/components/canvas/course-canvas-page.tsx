@@ -22,7 +22,7 @@ import {
   type CanvasArtboardCardLayout,
   type CanvasBoardLayoutMode,
 } from "@/lib/app-settings";
-import type { Course } from "@/lib/courses";
+import { isDirectLinkCourse, type Course } from "@/lib/courses";
 import {
   applyCardDropMembership,
   applyCardHeightUpdate,
@@ -3132,6 +3132,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       <CanvasHud
         courseId={courseId}
         courseTitle={course.title}
+        isExternalCourse={isDirectLinkCourse(course)}
+        hideNotesDrawer={isDirectLinkCourse(course) && notes.length === 0}
         zoom={canvasState.viewport.zoom}
         zoomLabelRef={zoomLabelRef}
         canUndo={undoStack.length > 0}

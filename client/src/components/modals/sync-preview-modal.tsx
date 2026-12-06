@@ -8,7 +8,7 @@ import {
   FileText,
   FolderOpen,
   FolderSync,
-  LayoutGrid,
+  LayoutDashboard,
   Loader2,
   Minus,
   Plus,
@@ -363,7 +363,7 @@ export function SyncPreviewModal({
                         <div className="rounded-xl bg-secondary/40 p-3.5">
                           <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
                             <span className="flex items-center gap-1.5">
-                              <LayoutGrid className="size-3.5 text-chart-4" />
+                              <LayoutDashboard className="size-3.5 text-chart-4" />
                               Canvas
                             </span>
                           </div>

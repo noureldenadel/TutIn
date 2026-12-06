@@ -260,7 +260,7 @@ export function InstructorsPage({
         <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
           Instructors
         </h1>
-        <label className="flex h-10 min-w-0 items-center gap-2 rounded-lg bg-secondary/75 px-3 transition-colors focus-within:bg-card focus-within:ring-2 focus-within:ring-ring/30 sm:h-11 sm:w-80 lg:w-96">
+        <label className="flex h-10 min-w-0 items-center gap-2 rounded-lg bg-secondary/75 px-3 transition-colors sm:h-11 sm:w-80 lg:w-96">
           <Search className="size-4 shrink-0 text-muted-foreground" />
           <input
             value={query}

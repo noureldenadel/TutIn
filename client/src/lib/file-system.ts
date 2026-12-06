@@ -87,16 +87,46 @@ export interface ScannedVaultData {
   } | null;
 }
 
+export interface VaultCurriculumSnapshot {
+  modules: Array<{
+    id: string;
+    parentModuleId?: string | null;
+    title: string;
+    originalTitle?: string | null;
+    order?: number;
+    totalDuration?: number;
+    totalVideos?: number;
+  }>;
+  videos: Array<{
+    id: string;
+    moduleId?: string | null;
+    title: string;
+    originalTitle?: string | null;
+    duration?: number;
+    order?: number;
+    youtubeId?: string | null;
+    url?: string | null;
+    thumbnailData?: string | null;
+    isCompleted?: boolean;
+  }>;
+}
+
 export interface ScannedCourseData {
   title: string;
   originalTitle: string;
   folderPath: string;
+  sourceType?: Course["sourceType"] | undefined;
+  courseUrl?: string | null | undefined;
   instructor: string;
   language: string;
   totalDuration: number;
   totalVideos: number;
+  completedVideos?: number | undefined;
+  completionPercentage?: number | undefined;
+  customMetadata?: Record<string, unknown> | null | undefined;
   thumbnailData: string | null;
   modules: ScannedModuleNode[];
+  vaultCurriculum?: VaultCurriculumSnapshot | null | undefined;
   vaultData?: ScannedVaultData | null;
 }
 
@@ -180,6 +210,7 @@ export async function importScannedLocalCourse(params: {
 }): Promise<Course | null> {
   const { scanned, title, instructor, language, description, tags, thumbnailData } = params;
   const courseId = generateId("course_");
+  const isOnlineVault = Boolean(scanned.sourceType && scanned.sourceType !== "local");
 
   await createCourse({
     id: courseId,
@@ -187,68 +218,111 @@ export async function importScannedLocalCourse(params: {
     originalTitle: scanned.originalTitle,
     description: description ?? scanned.vaultData?.metadata?.description ?? "",
     folderPath: scanned.folderPath,
-    sourceType: "local",
+    sourceType: isOnlineVault ? scanned.sourceType : "local",
+    ...(scanned.courseUrl ? { courseUrl: scanned.courseUrl } : {}),
+    ...(scanned.customMetadata ? { customMetadata: scanned.customMetadata } : {}),
     instructor: instructor.trim() || (scanned.instructor || "").trim(),
     language: normalizeLanguageCode(language),
     tags: tags ?? scanned.vaultData?.metadata?.tags ?? [],
-    thumbnailData: thumbnailData ?? scanned.thumbnailData ?? null,
+    thumbnailData: thumbnailData === undefined ? (scanned.thumbnailData ?? null) : thumbnailData,
     totalDuration: scanned.totalDuration,
     totalVideos: scanned.totalVideos,
-    completedVideos: 0,
-    completionPercentage: 0,
+    completedVideos: isOnlineVault ? (scanned.completedVideos ?? 0) : 0,
+    completionPercentage: isOnlineVault ? (scanned.completionPercentage ?? 0) : 0,
   });
 
-  const flattened = flattenScannedModules(scanned.modules);
-  const tempToRealModId = new Map<string, string>();
-  let globalOrder = 0;
-
-  for (const mod of flattened) {
-    const moduleId = generateId("mod_");
-    tempToRealModId.set(mod.tempId, moduleId);
-    const parentModuleId = mod.parentTempId
-      ? (tempToRealModId.get(mod.parentTempId) ?? null)
-      : null;
-
-    await createCourseModule({
-      id: moduleId,
-      courseId,
-      parentModuleId,
-      title: mod.title,
-      originalTitle: mod.originalTitle,
-      folderPath: mod.folderPath ?? null,
-      order: mod.order,
-      totalDuration: mod.totalDuration,
-      totalVideos: mod.totalVideos,
-      completedVideos: 0,
-    });
-
-    for (const vid of mod.videos) {
-      const videoId = generateId("vid_");
-      const subtitleSources = buildSubtitleSources(vid.subtitleFiles);
-      const hasTranscript = subtitleSources.length > 0;
-      const primaryTranscript = subtitleSources[0]?.language ?? null;
-
-      await createCourseVideo({
-        id: videoId,
+  if (isOnlineVault && scanned.vaultCurriculum) {
+    const modIdMap = new Map<string, string>();
+    for (const m of scanned.vaultCurriculum.modules) {
+      const nextModId = generateId("mod_");
+      modIdMap.set(m.id, nextModId);
+      const parentModuleId = m.parentModuleId ? (modIdMap.get(m.parentModuleId) ?? null) : null;
+      await createCourseModule({
+        id: nextModId,
         courseId,
-        moduleId,
-        title: vid.title,
-        originalTitle: vid.originalTitle,
-        fileName: vid.fileName,
-        filePath: vid.filePath,
-        fileSize: vid.fileSize,
-        duration: vid.duration,
-        order: globalOrder++,
-        isRequired: true,
-        isCompleted: false,
-        isFavorite: false,
-        watchProgress: 0,
-        lastWatchedPosition: 0,
-        hasTranscript,
-        hasSummary: Boolean(vid.hasSummary),
-        primaryTranscript,
-        subtitleSources,
+        parentModuleId,
+        title: m.title,
+        originalTitle: m.originalTitle ?? m.title,
+        order: m.order ?? 0,
+        totalDuration: m.totalDuration ?? 0,
+        totalVideos: m.totalVideos ?? 0,
+        completedVideos: 0,
       });
+    }
+
+    for (const v of scanned.vaultCurriculum.videos) {
+      const targetModuleId = v.moduleId
+        ? modIdMap.get(v.moduleId)
+        : Array.from(modIdMap.values())[0];
+      if (!targetModuleId) continue;
+      await createCourseVideo({
+        id: generateId("vid_"),
+        courseId,
+        moduleId: targetModuleId,
+        title: v.title,
+        originalTitle: v.originalTitle ?? v.title,
+        duration: v.duration ?? 0,
+        order: v.order ?? 0,
+        youtubeId: v.youtubeId ?? null,
+        url: v.url ?? null,
+        thumbnailData: v.thumbnailData ?? null,
+        isCompleted: Boolean(v.isCompleted),
+        watchProgress: v.isCompleted ? 1 : 0,
+      });
+    }
+  } else {
+    const flattened = flattenScannedModules(scanned.modules);
+    const tempToRealModId = new Map<string, string>();
+    let globalOrder = 0;
+
+    for (const mod of flattened) {
+      const moduleId = generateId("mod_");
+      tempToRealModId.set(mod.tempId, moduleId);
+      const parentModuleId = mod.parentTempId
+        ? (tempToRealModId.get(mod.parentTempId) ?? null)
+        : null;
+
+      await createCourseModule({
+        id: moduleId,
+        courseId,
+        parentModuleId,
+        title: mod.title,
+        originalTitle: mod.originalTitle,
+        folderPath: mod.folderPath ?? null,
+        order: mod.order,
+        totalDuration: mod.totalDuration,
+        totalVideos: mod.totalVideos,
+        completedVideos: 0,
+      });
+
+      for (const vid of mod.videos) {
+        const videoId = generateId("vid_");
+        const subtitleSources = buildSubtitleSources(vid.subtitleFiles);
+        const hasTranscript = subtitleSources.length > 0;
+        const primaryTranscript = subtitleSources[0]?.language ?? null;
+
+        await createCourseVideo({
+          id: videoId,
+          courseId,
+          moduleId,
+          title: vid.title,
+          originalTitle: vid.originalTitle,
+          fileName: vid.fileName,
+          filePath: vid.filePath,
+          fileSize: vid.fileSize,
+          duration: vid.duration,
+          order: globalOrder++,
+          isRequired: true,
+          isCompleted: false,
+          isFavorite: false,
+          watchProgress: 0,
+          lastWatchedPosition: 0,
+          hasTranscript,
+          hasSummary: Boolean(vid.hasSummary),
+          primaryTranscript,
+          subtitleSources,
+        });
+      }
     }
   }
 
@@ -381,6 +455,8 @@ export async function computeSyncPreview(course: Course): Promise<SyncPreviewDat
 
   if (!course.folderPath) {
     folderMissing = true;
+  } else if (course.sourceType && course.sourceType !== "local") {
+    folderMissing = false;
   } else {
     try {
       scanned = await scanCourseFolder(course.folderPath);
@@ -985,8 +1061,10 @@ export async function importYoutubeCourse(params: {
   title: string;
   instructor: string;
   language: string;
+  thumbnailData?: string | null | undefined;
+  tags?: string[] | undefined;
 }): Promise<Course | null> {
-  const { preview, title, instructor, language } = params;
+  const { preview, title, instructor, language, thumbnailData, tags } = params;
   const courseId = generateId("course_");
   const moduleId = generateId("mod_");
 
@@ -998,7 +1076,8 @@ export async function importYoutubeCourse(params: {
     language: normalizeLanguageCode(language),
     courseUrl: preview.courseUrl,
     youtubePlaylistId: preview.playlistId,
-    thumbnailData: preview.thumbnailData,
+    tags: tags ?? [],
+    thumbnailData: thumbnailData === undefined ? preview.thumbnailData : thumbnailData,
     totalVideos: preview.videos.length,
     totalDuration: preview.totalDuration,
   });
@@ -1185,8 +1264,10 @@ export async function importGoogleDriveCourse(params: {
   instructor: string;
   language: string;
   courseUrl: string;
+  thumbnailData?: string | null | undefined;
+  tags?: string[] | undefined;
 }): Promise<Course | null> {
-  const { preview, title, instructor, language, courseUrl } = params;
+  const { preview, title, instructor, language, courseUrl, thumbnailData, tags } = params;
   const courseId = generateId("course_");
 
   await createCourse({
@@ -1197,6 +1278,8 @@ export async function importGoogleDriveCourse(params: {
     language: normalizeLanguageCode(language),
     driveFolderId: preview.folderId,
     courseUrl,
+    tags: tags ?? [],
+    thumbnailData: thumbnailData ?? null,
     totalVideos: preview.totalVideos,
     totalDuration: preview.totalDuration,
   });

@@ -2,9 +2,128 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiJson, apiRequest } from "@/lib/api";
-import type { Course } from "@/lib/courses";
-import { DEFAULT_GENERATOR_SETTINGS, getInstructorPalette } from "@/lib/thumbnail-generator";
+import { getSavedCourses, type Course } from "@/lib/courses";
 import { cn } from "@/lib/utils";
+
+const AVATAR_HUES = [142, 265, 28, 8, 210, 340, 175, 45] as const;
+const AVATAR_CONFIG = {
+  hue: 150,
+  drift: 25,
+  contrast: 60,
+  fontWeight: "500",
+  fontSize: 8,
+  bgTone: 3,
+  fgTone: 1,
+} as const;
+
+interface PaletteResult {
+  tones: [string, string, string, string, string];
+  spark: string;
+}
+
+interface InstructorPalette {
+  hue: number;
+  bg: string;
+  fg: string;
+  tones: [string, string, string, string, string];
+  spark: string;
+}
+
+function rng(a: number) {
+  let state = a | 0;
+  return function () {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hsl(h: number, s: number, l: number): string {
+  const normH = (((h % 360) + 360) % 360).toFixed(0);
+  const clampL = Math.max(4, Math.min(96, l)).toFixed(0);
+  return `hsl(${normH},${s}%,${clampL}%)`;
+}
+
+function hashString(str: string): number {
+  let hash = 5381;
+  const s = (str || "").toLowerCase().trim();
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash << 5) + hash + s.charCodeAt(i);
+    hash |= 0;
+  }
+  return Math.abs(hash);
+}
+
+function getCourseSeed(course: Pick<Course, "id" | "title">): number {
+  if (typeof course.id === "number") {
+    return (Math.abs(Math.imul(course.id, 48213) ^ 0x5a17) % 90000) + 10000;
+  }
+  let h = 0;
+  const s = String(course.title || course.id || "course");
+  for (let i = 0; i < s.length; i++) {
+    h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h % 90000) + 10000;
+}
+
+function computePalette(
+  hue: number,
+  drift: number = AVATAR_CONFIG.drift,
+  contrast: number = AVATAR_CONFIG.contrast,
+): PaletteResult {
+  const k = 0.5 + contrast / 100;
+  const L = [13, 29, 46, 62, 88] as const;
+  const tones: [string, string, string, string, string] = [
+    hsl(hue, 42, 50 + (L[0] - 50) * k),
+    hsl(hue + drift * 0.3, 46, 50 + (L[1] - 50) * k),
+    hsl(hue + drift * 0.6, 55, 50 + (L[2] - 50) * k),
+    hsl(hue + drift, 68, 50 + (L[3] - 50) * k),
+    hsl(hue + drift * 0.5, 70, 50 + (L[4] - 50) * k),
+  ];
+  const spark = hsl(hue + 180, 75, 60);
+  return { tones, spark };
+}
+
+function getAvatarColors(
+  palette: PaletteResult | { tones: [string, string, string, string, string] },
+): { bg: string; fg: string } {
+  return {
+    bg: palette.tones[AVATAR_CONFIG.bgTone],
+    fg: palette.tones[AVATAR_CONFIG.fgTone],
+  };
+}
+
+function getInstructorPalette(
+  nameOrId: string,
+  fallbackCourse?: Pick<Course, "id" | "title">,
+): InstructorPalette {
+  const normName = (nameOrId || "").toLowerCase().trim();
+  const savedCourses = getSavedCourses();
+  const matchedCourse =
+    savedCourses.find((c) => {
+      const inst = (c.instructor || "").toLowerCase().trim();
+      return (
+        Boolean(inst) && (inst === normName || inst.includes(normName) || normName.includes(inst))
+      );
+    }) ?? fallbackCourse;
+
+  const seed = matchedCourse ? getCourseSeed(matchedCourse) : hashString(nameOrId);
+  const hue = matchedCourse
+    ? (AVATAR_HUES[Math.floor(rng(seed)() * AVATAR_HUES.length)] ?? AVATAR_CONFIG.hue)
+    : (AVATAR_HUES[seed % AVATAR_HUES.length] ?? 142);
+
+  const palette = computePalette(hue);
+  const { bg, fg } = getAvatarColors(palette);
+
+  return {
+    hue,
+    bg,
+    fg,
+    tones: palette.tones,
+    spark: palette.spark,
+  };
+}
 
 export const INSTRUCTOR_AVATAR_CHANGED_EVENT = "tutin:instructor_avatar_changed";
 
@@ -123,7 +242,7 @@ export interface InstructorAvatarProps {
   imageUrl?: string | undefined;
   showSpark?: boolean;
   className?: string;
-  course?: Pick<Course, "id" | "title" | "thumbnailSeed" | "thumbnailHue">;
+  course?: Pick<Course, "id" | "title">;
 }
 
 const sizeClasses = {
@@ -201,8 +320,8 @@ export function InstructorAvatar({
   }, [effectiveImageUrl]);
 
   const fontFamily = "var(--font-sans), 'Plus Jakarta Sans', system-ui, sans-serif";
-  const fontWeight = DEFAULT_GENERATOR_SETTINGS.avatarFontWeight;
-  const fontSize = DEFAULT_GENERATOR_SETTINGS.avatarFontSize;
+  const fontWeight = AVATAR_CONFIG.fontWeight;
+  const fontSize = AVATAR_CONFIG.fontSize;
 
   return (
     <div

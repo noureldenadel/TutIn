@@ -32,8 +32,6 @@ export interface Course {
   courseUrl?: string | undefined;
   youtubePlaylistId?: string | null | undefined;
   driveFolderId?: string | null | undefined;
-  thumbnailHue?: number | undefined;
-  thumbnailSeed?: number | undefined;
   art?: string | undefined;
 }
 
@@ -107,9 +105,6 @@ export function mapApiCourse(raw: Record<string, unknown>): Course {
       ? (raw["customMetadata"] as Record<string, unknown>)
       : null;
 
-  const seedFromMeta = Number(customMeta?.["thumbnailSeed"]);
-  const hueFromMeta = Number(customMeta?.["thumbnailHue"]);
-
   const rawTags = Array.isArray(raw["tags"])
     ? raw["tags"].filter((t): t is string => typeof t === "string" && Boolean(t.trim()))
     : [];
@@ -158,8 +153,6 @@ export function mapApiCourse(raw: Record<string, unknown>): Course {
     youtubePlaylistId:
       typeof raw["youtubePlaylistId"] === "string" ? raw["youtubePlaylistId"] : null,
     driveFolderId: typeof raw["driveFolderId"] === "string" ? raw["driveFolderId"] : null,
-    thumbnailHue: Number.isFinite(hueFromMeta) ? hueFromMeta : undefined,
-    thumbnailSeed: Number.isFinite(seedFromMeta) ? seedFromMeta : undefined,
   };
 }
 
@@ -315,11 +308,47 @@ export async function hydrateCourseVault(
   return res;
 }
 
+export interface OnlineStorageInfo {
+  defaultRoot: string;
+  configuredRoot: string;
+  effectiveRoot: string;
+  effectiveRootExists: boolean;
+  onlineCoursesCount: number;
+  relocatableCount: number;
+}
+
+export async function fetchOnlineStorageInfo(): Promise<OnlineStorageInfo | null> {
+  const res = await apiRequest<OnlineStorageInfo>("/api/courses/online-storage-info");
+  return res.ok && res.data ? res.data : null;
+}
+
+export async function relocateOnlineCourseVaults(targetRoot: string): Promise<{
+  success: boolean;
+  movedCount: number;
+  materializedCount: number;
+  failed: Array<{ id: string; title: string; error: string }>;
+  targetRoot: string;
+}> {
+  const res = await apiJson<{
+    success: boolean;
+    movedCount: number;
+    materializedCount: number;
+    failed: Array<{ id: string; title: string; error: string }>;
+    targetRoot: string;
+  }>("/api/courses/relocate-online-vaults", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targetRoot }),
+  });
+  await fetchCourses(true);
+  return res;
+}
+
 export async function openFolderInExplorer(folderPath: string): Promise<boolean> {
   const res = await apiRequest<{ success?: boolean }>("/api/fs/open-folder", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ folderPath }),
+    body: JSON.stringify({ path: folderPath }),
   });
   return Boolean(res.ok && res.data?.success);
 }

@@ -38,7 +38,7 @@ function findRootDirectories() {
 
     // 2. Check any existing course folder_paths to derive parent dirs
     try {
-        const courses = getAll('SELECT DISTINCT folder_path FROM courses WHERE folder_path IS NOT NULL')
+        const courses = getAll("SELECT DISTINCT folder_path FROM courses WHERE folder_path IS NOT NULL AND (source_type IS NULL OR source_type = 'local')")
         for (const course of courses) {
             if (course.folder_path) {
                 const parent = path.dirname(course.folder_path)
@@ -142,8 +142,8 @@ export function repairPaths() {
     let coursesRepaired = 0
     let videosRepaired = 0
     
-    // Get all courses that need path repair
-    const courses = getAll('SELECT id, title, original_title FROM courses WHERE folder_path IS NULL')
+    // Get all local courses that need path repair
+    const courses = getAll("SELECT id, title, original_title FROM courses WHERE folder_path IS NULL AND (source_type IS NULL OR source_type = 'local')")
     
     if (courses.length === 0) {
         console.log('[PathRepair] All courses already have paths — nothing to repair')

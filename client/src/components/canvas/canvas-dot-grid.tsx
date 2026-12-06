@@ -187,7 +187,7 @@ export const CanvasDotGrid = memo(
         typeof MutationObserver !== "undefined" ? new MutationObserver(handleThemeUpdate) : null;
       mo?.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ["class", "data-theme-preset"],
+        attributeFilter: ["class"],
       });
 
       window.addEventListener(SETTINGS_CHANGED_EVENT, handleThemeUpdate);

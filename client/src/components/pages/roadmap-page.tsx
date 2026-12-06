@@ -741,7 +741,7 @@ export function RoadmapPage() {
               if (e.key === "Enter") void handleCreateRoadmap();
             }}
             placeholder="e.g. Distributed Systems & Reliability"
-            className="w-full rounded-lg bg-secondary/75 px-3.5 py-2.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:bg-background focus:ring-2 focus:ring-ring/40"
+            className="w-full rounded-lg bg-secondary/75 px-3.5 py-2.5 text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
         </div>
         <DialogFooter className="mt-6 gap-2">
@@ -796,7 +796,7 @@ export function RoadmapPage() {
                 }
               }}
               onBlur={saveTitleEdit}
-              className="h-9 min-w-[200px] max-w-md rounded-md bg-secondary/75 px-2.5 text-xl font-bold text-foreground outline-none ring-2 ring-primary sm:text-2xl"
+              className="h-9 min-w-[200px] max-w-md rounded-md bg-secondary/75 px-2.5 text-xl font-bold text-foreground outline-none sm:text-2xl"
               autoFocus
             />
           ) : (
@@ -888,7 +888,7 @@ export function RoadmapPage() {
         {drawerOpen && (
           <aside className="absolute inset-y-0 left-0 z-20 flex w-[min(18rem,82vw)] shrink-0 flex-col border-r border-border/50 bg-card/95 shadow-workspace backdrop-blur-md sm:static sm:z-10 sm:w-80">
             <div className="border-b border-border/50 p-3.5 pb-3">
-              <div className="flex items-center gap-2 rounded-lg bg-secondary/75 px-2.5 py-1.5 transition-colors focus-within:bg-background focus-within:ring-1 focus-within:ring-ring/40">
+              <div className="flex items-center gap-2 rounded-lg bg-secondary/75 px-2.5 py-1.5 transition-colors">
                 <Search className="size-3.5 shrink-0 text-muted-foreground" />
                 <input
                   value={courseQuery}

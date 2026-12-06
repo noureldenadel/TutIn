@@ -75,7 +75,7 @@ export function syncCourseNotesToVault(courseId) {
         if (!course || !course.folder_path || !fs.existsSync(course.folder_path)) return
 
         const courseFolder = course.folder_path
-        const videos = getAll('SELECT id, file_name, file_path FROM videos WHERE course_id = ?', [courseId])
+        const videos = getAll('SELECT id, title, file_name, file_path, youtube_id, url, "order" FROM videos WHERE course_id = ?', [courseId])
         const videoById = new Map(videos.map(v => [v.id, v]))
         const rawNotes = getAll('SELECT * FROM notes WHERE course_id = ? ORDER BY timestamp ASC', [courseId])
 
@@ -91,6 +91,10 @@ export function syncCourseNotesToVault(courseId) {
             return {
                 id: note.id,
                 videoId: note.video_id,
+                videoTitle: video?.title || null,
+                videoOrder: typeof video?.order === 'number' ? video.order : null,
+                youtubeId: video?.youtube_id || null,
+                videoUrl: video?.url || null,
                 videoFileName: video?.file_name || null,
                 relativeVideoPath: relVideoPath,
                 timestamp: note.timestamp,
@@ -111,8 +115,11 @@ export function syncCourseNotesToVault(courseId) {
 // GET /api/notes/stats
 router.get('/stats', (req, res) => {
     try {
-        const row = getOne('SELECT COUNT(*) as totalNotes FROM notes')
-        res.json({ totalNotes: Number(row?.totalNotes) || 0 })
+        const row = getOne('SELECT COUNT(*) as totalNotes, COUNT(DISTINCT course_id) as coursesWithNotes FROM notes')
+        res.json({
+            totalNotes: Number(row?.totalNotes) || 0,
+            coursesWithNotes: Number(row?.coursesWithNotes) || 0
+        })
     } catch (err) {
         res.status(500).json({ error: err.message })
     }

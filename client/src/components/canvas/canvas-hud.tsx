@@ -82,6 +82,8 @@ function HudBtn({
 export const CanvasHud = memo(function CanvasHud({
   courseId,
   courseTitle,
+  isExternalCourse = false,
+  hideNotesDrawer = false,
   zoom,
   zoomLabelRef,
   canUndo,
@@ -112,6 +114,8 @@ export const CanvasHud = memo(function CanvasHud({
 }: {
   courseId: string;
   courseTitle: string;
+  isExternalCourse?: boolean;
+  hideNotesDrawer?: boolean;
   zoom: number;
   zoomLabelRef?: RefObject<HTMLSpanElement | null> | undefined;
   canUndo: boolean;
@@ -151,14 +155,24 @@ export const CanvasHud = memo(function CanvasHud({
         data-canvas-ui="true"
         className="pointer-events-auto absolute left-2.5 top-2.5 z-20 flex max-w-[calc(100vw-11rem)] items-center gap-1 rounded-xl border border-border/70 bg-card/95 p-1 shadow-card backdrop-blur-sm sm:left-4 sm:top-4"
       >
-        <Link
-          to="/learn/$courseId"
-          params={{ courseId }}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:px-2.5 [&_svg]:stroke-[1.75]"
-        >
-          <ArrowLeft className="size-3.5" />
-          <span className="hidden sm:inline">Player</span>
-        </Link>
+        {isExternalCourse ? (
+          <Link
+            to="/"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:px-2.5 [&_svg]:stroke-[1.75]"
+          >
+            <ArrowLeft className="size-3.5" />
+            <span className="hidden sm:inline">Library</span>
+          </Link>
+        ) : (
+          <Link
+            to="/learn/$courseId"
+            params={{ courseId }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:px-2.5 [&_svg]:stroke-[1.75]"
+          >
+            <ArrowLeft className="size-3.5" />
+            <span className="hidden sm:inline">Player</span>
+          </Link>
+        )}
 
         <div className="hidden h-4 w-px bg-border md:block" />
 
@@ -169,29 +183,33 @@ export const CanvasHud = memo(function CanvasHud({
           {courseTitle}
         </span>
 
-        <div className="h-4 w-px bg-border" />
+        {!hideNotesDrawer && (
+          <>
+            <div className="h-4 w-px bg-border" />
 
-        <button
-          type="button"
-          onClick={onToggleDrawer}
-          title={drawerOpen ? "Hide notes drawer" : "Show notes drawer"}
-          className={cn(
-            "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:px-2.5 [&_svg]:stroke-[1.75]",
-            drawerOpen && "bg-secondary text-foreground",
-          )}
-        >
-          {drawerOpen ? (
-            <PanelRightClose className="size-3.5" />
-          ) : (
-            <PanelRightOpen className="size-3.5" />
-          )}
-          <span className="hidden sm:inline">Notes</span>
-          {unplacedCount > 0 && (
-            <span className="rounded-sm bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
-              {unplacedCount}
-            </span>
-          )}
-        </button>
+            <button
+              type="button"
+              onClick={onToggleDrawer}
+              title={drawerOpen ? "Hide notes drawer" : "Show notes drawer"}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:px-2.5 [&_svg]:stroke-[1.75]",
+                drawerOpen && "bg-secondary text-foreground",
+              )}
+            >
+              {drawerOpen ? (
+                <PanelRightClose className="size-3.5" />
+              ) : (
+                <PanelRightOpen className="size-3.5" />
+              )}
+              <span className="hidden sm:inline">Notes</span>
+              {unplacedCount > 0 && (
+                <span className="rounded-sm bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
+                  {unplacedCount}
+                </span>
+              )}
+            </button>
+          </>
+        )}
       </div>
 
       {/* Top-Right History, Reset & Zoom Bar */}

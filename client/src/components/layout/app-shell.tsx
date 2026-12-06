@@ -15,20 +15,19 @@ import {
   ChevronDown,
   Compass,
   Edit3,
-  ExternalLink,
   Folder,
   FolderOpen,
   GraduationCap,
   HardDrive,
   History,
   Home,
+  LayoutDashboard,
   Library,
   Link2,
   MoreVertical,
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   Search,
   Settings,
   Trash2,
@@ -76,9 +75,7 @@ import type { AddCourseSource } from "@/components/modals/add-course-modal";
 import {
   DEFAULT_APP_SETTINGS,
   SETTINGS_CHANGED_EVENT,
-  THEME_PRESET_STORAGE_KEY,
   hydrateAppSettingsFromServer,
-  isThemePreset,
   isWelcomeGuideSeen,
   readAppSettings,
   readSessionFilters,
@@ -87,7 +84,6 @@ import {
   writeAppSettings,
   writeSessionScroll,
   type ThemeMode,
-  type ThemePreset,
 } from "@/lib/app-settings";
 import { useProgressiveSlice } from "@/lib/use-progressive-slice";
 import { DotLogo } from "@/components/layout/dot-logo";
@@ -102,11 +98,6 @@ const SettingsModal = lazy(() =>
 const WelcomeGuideModal = lazy(() =>
   import("@/components/modals/welcome-guide-modal").then((m) => ({
     default: m.WelcomeGuideModal,
-  })),
-);
-const SyncPreviewModal = lazy(() =>
-  import("@/components/modals/sync-preview-modal").then((m) => ({
-    default: m.SyncPreviewModal,
   })),
 );
 const EditCourseModal = lazy(() =>
@@ -494,28 +485,16 @@ function CourseMenu({
   course,
   open,
   onOpenChange,
-  onRescan,
   onEdit,
 }: {
   course: Course;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onRescan?: ((course: Course) => void) | undefined;
   onEdit?: ((course: Course) => void) | undefined;
 }) {
   const isDirectLink = isDirectLinkCourse(course);
-  const isLocal = course.sourceType === "local";
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-
-  const handleRescan = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (onRescan) {
-      onRescan(course);
-    } else {
-      window.dispatchEvent(new CustomEvent("tutin:rescan_course", { detail: { course } }));
-    }
-  };
 
   const handleEdit = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -556,6 +535,23 @@ function CourseMenu({
     }
   };
 
+  const showInExplorerItem = course.folderPath ? (
+    <DropdownMenuItem className="rounded-md cursor-pointer" onClick={handleShowInExplorer}>
+      <FolderOpen className="size-4" /> Show in Explorer
+    </DropdownMenuItem>
+  ) : (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="block cursor-not-allowed">
+          <DropdownMenuItem disabled className="pointer-events-none rounded-md opacity-50">
+            <FolderOpen className="size-4" /> Show in Explorer
+          </DropdownMenuItem>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="left">No local folder linked</TooltipContent>
+    </Tooltip>
+  );
+
   return (
     <>
       <DropdownMenu open={open} onOpenChange={onOpenChange} modal={false}>
@@ -564,7 +560,7 @@ function CourseMenu({
             type="button"
             aria-label="Course actions"
             onClick={(e) => e.stopPropagation()}
-            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg bg-card/85 text-foreground backdrop-blur-md opacity-0 transition-[opacity,background-color,transform] duration-200 hover:bg-card active:scale-95 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100 group-data-[menu-open=true]:opacity-100 data-[state=open]:bg-card data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 dark:bg-white/15 dark:text-white dark:hover:bg-white/25 dark:data-[state=open]:bg-white/25 [&_svg]:size-4"
+            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg bg-card/75 text-foreground shadow-card opacity-0 transition-[opacity,background-color,transform] duration-200 hover:bg-card/95 active:scale-95 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100 group-data-[menu-open=true]:opacity-100 data-[state=open]:bg-card/95 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 [&_svg]:size-4"
           >
             <MoreVertical />
           </button>
@@ -577,21 +573,15 @@ function CourseMenu({
         >
           {isDirectLink ? (
             <>
-              {course.courseUrl && (
-                <DropdownMenuItem asChild className="rounded-md">
-                  <a
-                    href={course.courseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => trackExternalCourseOpen(String(course.id))}
-                  >
-                    <ExternalLink className="size-4" /> Open link
-                  </a>
-                </DropdownMenuItem>
-              )}
+              <DropdownMenuItem asChild className="rounded-md">
+                <Link to="/canvas/$courseId" params={{ courseId: String(course.id) }}>
+                  <LayoutDashboard className="size-4" /> Canvas
+                </Link>
+              </DropdownMenuItem>
               <DropdownMenuItem className="rounded-md cursor-pointer" onClick={handleEdit}>
                 <Pencil className="size-4" /> Edit details
               </DropdownMenuItem>
+              {showInExplorerItem}
               <DropdownMenuItem
                 className="rounded-md text-destructive focus:text-destructive cursor-pointer"
                 onClick={handleDeleteClick}
@@ -602,26 +592,16 @@ function CourseMenu({
           ) : (
             <>
               <DropdownMenuItem asChild className="rounded-md">
-                <Link to="/manage/$courseId" params={{ courseId: String(course.id) }}>
-                  <Edit3 className="size-4" /> Curriculum
+                <Link to="/canvas/$courseId" params={{ courseId: String(course.id) }}>
+                  <LayoutDashboard className="size-4" /> Canvas
                 </Link>
               </DropdownMenuItem>
-              <DropdownMenuItem className="rounded-md cursor-pointer" onClick={handleEdit}>
-                <Pencil className="size-4" /> Edit details
+              <DropdownMenuItem asChild className="rounded-md">
+                <Link to="/manage/$courseId" params={{ courseId: String(course.id) }}>
+                  <Edit3 className="size-4" /> Manage
+                </Link>
               </DropdownMenuItem>
-              {isLocal && (
-                <DropdownMenuItem className="rounded-md cursor-pointer" onClick={handleRescan}>
-                  <RefreshCw className="size-4" /> Rescan folder
-                </DropdownMenuItem>
-              )}
-              {course.folderPath && (
-                <DropdownMenuItem
-                  className="rounded-md cursor-pointer"
-                  onClick={handleShowInExplorer}
-                >
-                  <FolderOpen className="size-4" /> Show in Explorer
-                </DropdownMenuItem>
-              )}
+              {showInExplorerItem}
               <DropdownMenuItem
                 className="rounded-md text-destructive focus:text-destructive cursor-pointer"
                 onClick={handleDeleteClick}
@@ -662,11 +642,9 @@ function CourseMenu({
 
 export function CourseCard({
   course,
-  onRescan,
   onEdit,
 }: {
   course: Course;
-  onRescan?: ((course: Course) => void) | undefined;
   onEdit?: ((course: Course) => void) | undefined;
 }) {
   const completed = course.completedVideos ?? Math.round((course.lessons * course.progress) / 100);
@@ -716,7 +694,6 @@ export function CourseCard({
           onClick={() => trackExternalCourseOpen(String(course.id))}
           className="absolute inset-0 z-10 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           aria-label={`Open ${course.title} in new tab`}
-          title={course.title}
         />
       ) : (
         <Link
@@ -725,7 +702,6 @@ export function CourseCard({
           to="/learn/$courseId"
           params={{ courseId: String(course.id) }}
           aria-label={`Open ${course.title}`}
-          title={course.title}
         />
       )}
       <div className="relative aspect-video overflow-hidden">
@@ -737,11 +713,11 @@ export function CourseCard({
         {/* Soft Dimming Overlay on Hover */}
         <div className="pointer-events-none absolute inset-0 bg-black/30 opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-data-[menu-open=true]:opacity-100" />
 
-        {/* Play/Open Floating Overlay (Clean glassmorphic button with zero hard shadows) */}
+        {/* Play/Open Floating Overlay (Translucent surface button, zero glassmorphism) */}
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="size-14 rounded-full flex items-center justify-center bg-card/85 dark:bg-white/10 opacity-0 scale-90 backdrop-blur-md transition-all duration-200 ease-out group-hover:scale-100 group-hover:opacity-100 group-data-[menu-open=true]:scale-100 group-data-[menu-open=true]:opacity-100">
+          <div className="flex size-14 scale-90 items-center justify-center rounded-full bg-card/75 text-foreground opacity-0 shadow-card transition-all duration-200 ease-out group-hover:scale-100 group-hover:opacity-100 group-data-[menu-open=true]:scale-100 group-data-[menu-open=true]:opacity-100">
             {isDirectLink ? (
-              <Link2 className="size-6 text-foreground dark:text-white" />
+              <Link2 className="size-6" />
             ) : (
               <svg
                 viewBox="0 0 24 24"
@@ -750,7 +726,7 @@ export function CourseCard({
                 strokeWidth={2}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="size-6 translate-x-[0.5px] text-foreground dark:text-white"
+                className="size-6 translate-x-[0.5px]"
                 aria-hidden="true"
               >
                 <polygon points="6 3 20 12 6 21 6 3" />
@@ -764,21 +740,41 @@ export function CourseCard({
             course={course}
             open={menuOpen}
             onOpenChange={handleMenuOpenChange}
-            onRescan={onRescan}
             onEdit={onEdit}
           />
         </div>
 
-        <span className="duration-badge-text pointer-events-none absolute bottom-3 right-3 z-20 inline-flex h-5 items-center justify-center rounded-sm bg-black/70 px-1.5 font-mono text-[10px] font-medium tabular-nums text-white backdrop-blur-md">
+        <span className="duration-badge-text pointer-events-none absolute bottom-3 right-3 z-20 inline-flex h-5 items-center justify-center rounded-sm bg-[#18181b]/70 px-1.5 font-mono text-[10px] font-medium tabular-nums text-white">
           {course.duration}
         </span>
       </div>
       <div className="flex flex-1 flex-col p-4 sm:p-5">
-        <h2
-          className="truncate text-base font-semibold leading-6 text-foreground transition-colors duration-200 group-hover:text-foreground/80 group-data-[menu-open=true]:text-foreground/80 dark:group-hover:text-white dark:group-data-[menu-open=true]:text-white sm:text-lg sm:leading-7"
-          title={course.title}
-        >
-          {course.title}
+        <h2 className="relative z-20 text-base font-semibold leading-6 text-foreground transition-colors duration-200 group-hover:text-foreground/80 group-data-[menu-open=true]:text-foreground/80 dark:group-hover:text-white dark:group-data-[menu-open=true]:text-white sm:text-lg sm:leading-7">
+          {isDirectLink ? (
+            <a
+              href={course.courseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              draggable={false}
+              tabIndex={-1}
+              onClick={() => trackExternalCourseOpen(String(course.id))}
+              className="block truncate"
+              title={course.title}
+            >
+              {course.title}
+            </a>
+          ) : (
+            <Link
+              to="/learn/$courseId"
+              params={{ courseId: String(course.id) }}
+              draggable={false}
+              tabIndex={-1}
+              className="block truncate"
+              title={course.title}
+            >
+              {course.title}
+            </Link>
+          )}
         </h2>
         {course.instructor.trim() ? (
           <div className="mt-2.5 flex items-center sm:mt-3">
@@ -869,12 +865,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     el.scrollTo({ top: saved ?? 0 });
   }, [fixedViewport, pathname]);
 
-  const [dark, setDark] = useState(false);
   const [mode, setMode] = useState<ThemeMode>("system");
-  const [themePreset, setThemePreset] = useState<ThemePreset>(DEFAULT_APP_SETTINGS.themePreset);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [welcomeOpen, setWelcomeOpen] = useState(false);
-  const [rescanCourse, setRescanCourse] = useState<Course | null>(null);
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const themeTimerRef = useRef<number | null>(null);
 
@@ -891,34 +884,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    const syncThemeDom = (themeMode: ThemeMode, preset: ThemePreset) => {
+    const syncThemeDom = (themeMode: ThemeMode) => {
       const isDark =
         themeMode === "system"
           ? window.matchMedia("(prefers-color-scheme: dark)").matches
           : themeMode === "dark";
       setMode(themeMode);
-      setDark(isDark);
-      setThemePreset(preset);
       document.documentElement.classList.toggle("dark", isDark);
-      document.documentElement.dataset["themePreset"] = preset;
     };
 
     const currentSettings = readAppSettings();
     const stored = window.localStorage.getItem("tutin-theme");
     const initialMode: ThemeMode =
       stored === "dark" || stored === "light" ? stored : currentSettings.theme;
-    const storedPreset = window.localStorage.getItem(THEME_PRESET_STORAGE_KEY);
-    const initialPreset: ThemePreset = isThemePreset(storedPreset)
-      ? storedPreset
-      : currentSettings.themePreset;
-    syncThemeDom(initialMode, initialPreset);
+    syncThemeDom(initialMode);
 
     if (!isWelcomeGuideSeen()) {
       setWelcomeOpen(true);
     }
 
     void hydrateAppSettingsFromServer().then((hydrated) => {
-      syncThemeDom(hydrated.theme, hydrated.themePreset);
+      syncThemeDom(hydrated.theme);
       setWelcomeOpen(!isWelcomeGuideSeen());
     });
   }, []);
@@ -931,7 +917,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (root.classList.contains("dark") !== e.matches) {
         triggerThemeTransition();
       }
-      setDark(e.matches);
       root.classList.toggle("dark", e.matches);
     };
     mq.addEventListener("change", onSystemThemeChange);
@@ -939,22 +924,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [mode]);
 
   useEffect(() => {
-    const onRescanEvent = (e: Event) => {
-      const custom = e as CustomEvent<{ course: Course }>;
-      if (custom.detail?.course) {
-        setRescanCourse(custom.detail.course);
-      }
-    };
     const onEditEvent = (e: Event) => {
       const custom = e as CustomEvent<{ course: Course }>;
       if (custom.detail?.course) {
         setEditingCourse(custom.detail.course);
       }
     };
-    window.addEventListener("tutin:rescan_course", onRescanEvent);
     window.addEventListener("tutin:edit_course", onEditEvent);
     return () => {
-      window.removeEventListener("tutin:rescan_course", onRescanEvent);
       window.removeEventListener("tutin:edit_course", onEditEvent);
     };
   }, []);
@@ -970,27 +947,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
 
     setMode(next);
-    setDark(isDark);
     root.classList.toggle("dark", isDark);
     if (next === "system") window.localStorage.removeItem("tutin-theme");
     else window.localStorage.setItem("tutin-theme", next);
     writeAppSettings({ ...readAppSettings(), theme: next });
   };
 
-  const applyThemePreset = (next: ThemePreset) => {
-    const root = document.documentElement;
-    if (root.dataset["themePreset"] !== next) {
-      triggerThemeTransition();
-    }
-    setThemePreset(next);
-    root.dataset["themePreset"] = next;
-    window.localStorage.setItem(THEME_PRESET_STORAGE_KEY, next);
-    writeAppSettings({ ...readAppSettings(), themePreset: next });
-  };
-
   const mountSettings = useHasOpened(settingsOpen);
   const mountWelcome = useHasOpened(welcomeOpen);
-  const mountRescan = useHasOpened(Boolean(rescanCourse));
   const mountEdit = useHasOpened(Boolean(editingCourse));
 
   return (
@@ -1006,10 +970,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               open={settingsOpen}
               onOpenChange={setSettingsOpen}
               theme={mode}
-              isDark={dark}
               onThemeChange={applyMode}
-              themePreset={themePreset}
-              onThemePresetChange={applyThemePreset}
               onOpenWelcomeGuide={() => setWelcomeOpen(true)}
             />
           </Suspense>
@@ -1017,15 +978,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         {mountWelcome && (
           <Suspense fallback={null}>
             <WelcomeGuideModal open={welcomeOpen} onOpenChange={setWelcomeOpen} />
-          </Suspense>
-        )}
-        {mountRescan && (
-          <Suspense fallback={null}>
-            <SyncPreviewModal
-              open={Boolean(rescanCourse)}
-              onOpenChange={(isOpen) => !isOpen && setRescanCourse(null)}
-              course={rescanCourse}
-            />
           </Suspense>
         )}
         {mountEdit && (
@@ -1329,7 +1281,7 @@ export function HomePage() {
     <div className="mx-auto max-w-[1440px] px-4 pb-8 pt-4 sm:px-8 sm:pb-12 sm:pt-8 lg:px-10">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
         <div className="flex items-center gap-2.5 sm:gap-3">
-          <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-secondary/75 px-3 transition-colors focus-within:bg-card focus-within:ring-2 focus-within:ring-ring/30 sm:h-11 sm:w-64 lg:w-80">
+          <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg bg-secondary/75 px-3 transition-colors sm:h-11 sm:w-64 lg:w-80">
             <Search className="size-4 shrink-0 text-muted-foreground" />
             <input
               ref={searchRef}

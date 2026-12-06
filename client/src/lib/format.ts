@@ -105,3 +105,11 @@ export function formatMinutesLabel(minutes: number): string {
   const m = Math.round(minutes);
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 }
+
+/** Local calendar date key (`YYYY-MM-DD`). */
+export function toLocalDateKey(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}

@@ -1,9 +1,22 @@
 import express from 'express'
 import fs from 'fs'
 import path from 'path'
-import { getAll, getOne, run, transaction } from '../database.js'
-import { loadFullVaultData, loadVaultCanvas, saveVaultMetadata } from '../utils/courseAssets.js'
-import { writeCanvasPayloadToDb } from './canvas.js'
+import { getAll, getOne, run, transaction, getDataDir } from '../database.js'
+import {
+    loadFullVaultData,
+    loadVaultCanvas,
+    saveVaultMetadata,
+    saveVaultCover,
+    loadVaultCoverDataUrl,
+    getScreenshotsDir,
+    getDefaultOnlineCoursesRoot,
+    resolveOnlineCoursesRoot,
+    findUniqueCourseFolderPath,
+    allocateOnlineCourseFolder,
+    moveDirectorySafe
+} from '../utils/courseAssets.js'
+import { writeCanvasPayloadToDb, syncCourseCanvasToVault } from './canvas.js'
+import { syncCourseNotesToVault } from './notes.js'
 
 const router = express.Router()
 
@@ -38,17 +51,18 @@ function pickLatestIsoTimestamp(...values) {
  */
 function mapCourseRow(course) {
     let thumbUrl = null
+    const cacheBust = course.date_modified ? `?v=${encodeURIComponent(course.date_modified)}` : ''
     if (course.has_thumbnail !== undefined) {
         // Optimized bulk query
         if (course.is_base64_thumbnail) {
-            thumbUrl = `/api/courses/${course.id}/thumbnail`
+            thumbUrl = `/api/courses/${course.id}/thumbnail${cacheBust}`
         } else if (course.external_thumbnail) {
             thumbUrl = course.external_thumbnail
         }
     } else if (course.thumbnail_data) {
         // Single course query with full data
         if (course.thumbnail_data.startsWith('data:')) {
-            thumbUrl = `/api/courses/${course.id}/thumbnail`
+            thumbUrl = `/api/courses/${course.id}/thumbnail${cacheBust}`
         } else {
             thumbUrl = course.thumbnail_data
         }
@@ -118,6 +132,259 @@ router.get('/', (req, res) => {
     }
 })
 
+function getConfiguredOnlineCoursesRoot() {
+    try {
+        const directRow = getOne('SELECT value FROM settings WHERE key = ?', ['onlineCoursesFolder'])
+        if (directRow?.value) {
+            const parsed = JSON.parse(directRow.value)
+            if (typeof parsed === 'string' && parsed.trim()) {
+                return resolveOnlineCoursesRoot(parsed)
+            }
+        }
+        const appRow = getOne('SELECT value FROM settings WHERE key = ?', ['appSettings'])
+        if (appRow?.value) {
+            const parsed = JSON.parse(appRow.value)
+            if (parsed && typeof parsed.onlineCoursesFolder === 'string' && parsed.onlineCoursesFolder.trim()) {
+                return resolveOnlineCoursesRoot(parsed.onlineCoursesFolder)
+            }
+        }
+    } catch { /* ignore */ }
+    return getDefaultOnlineCoursesRoot()
+}
+
+export function syncCourseVaultMetadata(courseId) {
+    if (!courseId) return false
+    try {
+        const course = getOne('SELECT * FROM courses WHERE id = ?', [courseId])
+        if (!course?.folder_path || !fs.existsSync(course.folder_path)) return false
+
+        let tags = []
+        try { tags = JSON.parse(course.tags || '[]') } catch { tags = [] }
+        let customMetadata = {}
+        try { customMetadata = JSON.parse(course.custom_metadata || '{}') } catch { customMetadata = {} }
+
+        const sourceType = course.source_type || 'local'
+        const coverFile = saveVaultCover(course.folder_path, course.thumbnail_data)
+        const payload = {
+            title: course.title,
+            originalTitle: course.original_title || null,
+            instructor: course.instructor || '',
+            language: course.language || 'en',
+            tags: Array.isArray(tags) ? tags : [],
+            description: course.description || '',
+            coverFile: coverFile || null,
+            sourceType,
+            courseUrl: course.course_url || null,
+            updatedAt: new Date().toISOString()
+        }
+
+        if (sourceType !== 'local') {
+            const modules = getAll(
+                'SELECT id, parent_module_id, title, original_title, "order", total_duration, total_videos FROM modules WHERE course_id = ? ORDER BY "order" ASC',
+                [courseId]
+            ).map(m => ({
+                id: m.id,
+                parentModuleId: m.parent_module_id || null,
+                title: m.title,
+                originalTitle: m.original_title || null,
+                order: m.order || 0,
+                totalDuration: m.total_duration || 0,
+                totalVideos: m.total_videos || 0
+            }))
+
+            const videos = getAll(
+                'SELECT id, module_id, title, original_title, duration, "order", youtube_id, url, thumbnail_data, is_completed FROM videos WHERE course_id = ? ORDER BY "order" ASC',
+                [courseId]
+            ).map(v => ({
+                id: v.id,
+                moduleId: v.module_id || null,
+                title: v.title,
+                originalTitle: v.original_title || null,
+                duration: v.duration || 0,
+                order: v.order || 0,
+                youtubeId: v.youtube_id || null,
+                url: v.url || null,
+                thumbnailData: v.thumbnail_data || null,
+                isCompleted: Boolean(v.is_completed)
+            }))
+
+            payload.thumbnailData = coverFile ? null : (course.thumbnail_data || null)
+            payload.totalDuration = course.total_duration || 0
+            payload.totalVideos = course.total_videos || 0
+            payload.completedVideos = course.completed_videos || 0
+            payload.completionPercentage = course.completion_percentage || 0
+            payload.customMetadata = customMetadata
+            payload.curriculum = { modules, videos }
+        }
+
+        return saveVaultMetadata(course.folder_path, payload)
+    } catch (err) {
+        console.warn('[VaultMetadata] Failed to sync metadata:', err.message)
+        return false
+    }
+}
+
+function rewriteAssetPathPrefix(rawPath, oldRoot, newRoot) {
+    if (typeof rawPath !== 'string' || !rawPath) return rawPath
+    const rel = path.relative(path.resolve(oldRoot), path.resolve(rawPath))
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        return path.join(newRoot, rel)
+    }
+    return rawPath
+}
+
+// GET /api/courses/online-storage-info — MUST be before GET /:id
+router.get('/online-storage-info', (req, res) => {
+    try {
+        const defaultRoot = getDefaultOnlineCoursesRoot()
+        const configuredRoot = getConfiguredOnlineCoursesRoot()
+        const isCustom = path.resolve(configuredRoot).toLowerCase() !== path.resolve(defaultRoot).toLowerCase()
+        const onlineCourses = getAll(
+            "SELECT id, folder_path FROM courses WHERE source_type IS NOT NULL AND source_type != 'local'"
+        )
+        const targetNorm = path.resolve(configuredRoot).toLowerCase()
+        let relocatableCount = 0
+        for (const c of onlineCourses) {
+            if (!c.folder_path || !fs.existsSync(c.folder_path)) {
+                relocatableCount++
+                continue
+            }
+            const parentNorm = path.resolve(path.dirname(c.folder_path)).toLowerCase()
+            if (parentNorm !== targetNorm) {
+                relocatableCount++
+            }
+        }
+        res.json({
+            defaultRoot,
+            configuredRoot: isCustom ? configuredRoot : '',
+            effectiveRoot: configuredRoot,
+            effectiveRootExists: fs.existsSync(configuredRoot),
+            onlineCoursesCount: onlineCourses.length,
+            relocatableCount
+        })
+    } catch (err) {
+        res.status(500).json({ error: err.message })
+    }
+})
+
+// POST /api/courses/relocate-online-vaults — MUST be before /:id routes
+router.post('/relocate-online-vaults', (req, res) => {
+    try {
+        const requestedRoot = typeof req.body?.targetRoot === 'string' ? req.body.targetRoot : ''
+        const destRoot = resolveOnlineCoursesRoot(requestedRoot)
+        fs.mkdirSync(destRoot, { recursive: true })
+
+        const destNorm = path.resolve(destRoot).toLowerCase()
+        const onlineCourses = getAll(
+            "SELECT * FROM courses WHERE source_type IS NOT NULL AND source_type != 'local'"
+        )
+
+        let movedCount = 0
+        let materializedCount = 0
+        const failed = []
+
+        for (const course of onlineCourses) {
+            try {
+                const oldFolder = course.folder_path
+                if (oldFolder && fs.existsSync(oldFolder)) {
+                    const parentNorm = path.resolve(path.dirname(oldFolder)).toLowerCase()
+                    if (parentNorm === destNorm) {
+                        syncCourseVaultMetadata(course.id)
+                        continue
+                    }
+
+                    const baseName = path.basename(oldFolder) || course.title
+                    const nextFolder = findUniqueCourseFolderPath(destRoot, baseName, oldFolder)
+                    moveDirectorySafe(oldFolder, nextFolder)
+
+                    transaction(() => {
+                        run('UPDATE courses SET folder_path = ? WHERE id = ?', [nextFolder, course.id])
+                        const vids = getAll(
+                            'SELECT id, subtitle_sources, dubbed_tracks FROM videos WHERE course_id = ?',
+                            [course.id]
+                        )
+                        for (const v of vids) {
+                            let changed = false
+                            let nextSubs = null
+                            let nextDubs = null
+                            try {
+                                const subs = JSON.parse(v.subtitle_sources || '[]')
+                                if (Array.isArray(subs) && subs.length > 0) {
+                                    nextSubs = subs.map((s) => {
+                                        if (!s?.filePath) return s
+                                        const updated = rewriteAssetPathPrefix(s.filePath, oldFolder, nextFolder)
+                                        if (updated !== s.filePath) changed = true
+                                        return { ...s, filePath: updated }
+                                    })
+                                }
+                            } catch { /* ignore */ }
+                            try {
+                                const dubs = JSON.parse(v.dubbed_tracks || '[]')
+                                if (Array.isArray(dubs) && dubs.length > 0) {
+                                    nextDubs = dubs.map((d) => {
+                                        if (!d?.filePath) return d
+                                        const updated = rewriteAssetPathPrefix(d.filePath, oldFolder, nextFolder)
+                                        if (updated !== d.filePath) changed = true
+                                        return { ...d, filePath: updated }
+                                    })
+                                }
+                            } catch { /* ignore */ }
+                            if (changed) {
+                                run(
+                                    'UPDATE videos SET subtitle_sources = ?, dubbed_tracks = ? WHERE id = ?',
+                                    [
+                                        nextSubs ? JSON.stringify(nextSubs) : v.subtitle_sources,
+                                        nextDubs ? JSON.stringify(nextDubs) : v.dubbed_tracks,
+                                        v.id
+                                    ]
+                                )
+                            }
+                        }
+                    })
+
+                    syncCourseVaultMetadata(course.id)
+                    movedCount++
+                } else {
+                    const nextFolder = allocateOnlineCourseFolder(destRoot, course.title)
+                    run('UPDATE courses SET folder_path = ? WHERE id = ?', [nextFolder, course.id])
+
+                    const safeKey = (path.basename(String(course.id || '')).replace(/[^a-zA-Z0-9._-]/g, '_')) || 'shared'
+                    const legacyShotsDir = path.join(getDataDir(), 'screenshots', safeKey)
+                    if (fs.existsSync(legacyShotsDir)) {
+                        const targetShotsDir = getScreenshotsDir(nextFolder)
+                        if (targetShotsDir) {
+                            for (const entry of fs.readdirSync(legacyShotsDir, { withFileTypes: true })) {
+                                if (!entry.isFile()) continue
+                                const dst = path.join(targetShotsDir, entry.name)
+                                if (!fs.existsSync(dst)) {
+                                    fs.copyFileSync(path.join(legacyShotsDir, entry.name), dst)
+                                }
+                            }
+                        }
+                    }
+
+                    syncCourseVaultMetadata(course.id)
+                    syncCourseNotesToVault(course.id)
+                    syncCourseCanvasToVault(course.id)
+                    materializedCount++
+                }
+            } catch (err) {
+                failed.push({ id: course.id, title: course.title, error: err.message })
+            }
+        }
+
+        res.json({
+            success: true,
+            movedCount,
+            materializedCount,
+            failed,
+            targetRoot: destRoot
+        })
+    } catch (err) {
+        res.status(500).json({ error: err.message })
+    }
+})
+
 // GET /api/courses/:id
 router.get('/:id', (req, res) => {
     try {
@@ -147,7 +414,10 @@ router.get('/:id/thumbnail', (req, res) => {
             const matches = data.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/)
             if (matches && matches.length === 3) {
                 res.setHeader('Content-Type', matches[1])
-                res.setHeader('Cache-Control', 'public, max-age=31536000')
+                res.setHeader(
+                    'Cache-Control',
+                    req.query.v ? 'public, max-age=31536000, immutable' : 'no-cache'
+                )
                 return res.send(Buffer.from(matches[2], 'base64'))
             }
         }
@@ -166,6 +436,12 @@ router.post('/', (req, res) => {
 
     try {
         const now = new Date().toISOString()
+        const sourceType = data.sourceType || 'local'
+        let resolvedFolderPath = data.folderPath || null
+        if (sourceType !== 'local' && !resolvedFolderPath) {
+            resolvedFolderPath = allocateOnlineCourseFolder(getConfiguredOnlineCoursesRoot(), data.title)
+        }
+
         run(`
             INSERT INTO courses (
                 id, title, original_title, description, instructor, tags,
@@ -176,27 +452,18 @@ router.post('/', (req, res) => {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
             data.id, data.title, data.originalTitle || null, data.description || '', data.instructor || '',
-            JSON.stringify(data.tags || []), data.thumbnailData || null, data.folderPath || null,
-            data.sourceType || 'local', data.courseUrl || null, data.language || 'en', data.dateAdded || now, data.dateModified || now,
+            JSON.stringify(data.tags || []), data.thumbnailData || null, resolvedFolderPath,
+            sourceType, data.courseUrl || null, data.language || 'en', data.dateAdded || now, data.dateModified || now,
             data.lastAccessed || now, data.lastAccessedClickTime || null, data.totalDuration || 0,
             data.totalVideos || 0, data.completedVideos || 0, data.completionPercentage || 0,
             JSON.stringify(data.customMetadata || {}), data.order || 0
         ])
 
-        // If local folder, initialize/sync .tutin/metadata.json
-        if (data.folderPath && fs.existsSync(data.folderPath)) {
-            saveVaultMetadata(data.folderPath, {
-                title: data.title,
-                originalTitle: data.originalTitle || null,
-                instructor: data.instructor || '',
-                language: data.language || 'en',
-                tags: data.tags || [],
-                description: data.description || '',
-                updatedAt: now
-            })
+        if (resolvedFolderPath && fs.existsSync(resolvedFolderPath)) {
+            syncCourseVaultMetadata(data.id)
         }
 
-        res.status(201).json({ success: true, id: data.id })
+        res.status(201).json({ success: true, id: data.id, folderPath: resolvedFolderPath })
     } catch (err) {
         res.status(500).json({ error: err.message })
     }
@@ -412,9 +679,10 @@ router.post('/:id/hydrate-vault', (req, res) => {
         transaction(() => {
             const needsVideos =
                 (Array.isArray(vaultData?.notes) && vaultData.notes.length > 0) ||
-                (vaultData?.summaries?.files?.length > 0)
+                (vaultData?.summaries?.files?.length > 0) ||
+                (Array.isArray(rawVaultCanvas?.cards) && rawVaultCanvas.cards.length > 0)
             const videos = needsVideos
-                ? getAll('SELECT id, title, file_name, file_path FROM videos WHERE course_id = ?', [id])
+                ? getAll('SELECT id, title, file_name, file_path, youtube_id, url, "order" FROM videos WHERE course_id = ? ORDER BY "order" ASC', [id])
                 : []
 
             // 1. Hydrate Metadata if available
@@ -442,9 +710,22 @@ router.post('/:id/hydrate-vault', (req, res) => {
                     params.push(meta.description)
                 }
 
+                if (!course.thumbnail_data) {
+                    const vaultCover = loadVaultCoverDataUrl(courseFolder) || meta.thumbnailData || null
+                    if (vaultCover) {
+                        updates.push('thumbnail_data = ?')
+                        params.push(vaultCover)
+                    }
+                }
+
                 if (updates.length > 0) {
                     params.push(id)
                     run(`UPDATE courses SET ${updates.join(', ')} WHERE id = ?`, params)
+                }
+            } else if (!course.thumbnail_data) {
+                const vaultCover = loadVaultCoverDataUrl(courseFolder)
+                if (vaultCover) {
+                    run('UPDATE courses SET thumbnail_data = ? WHERE id = ?', [vaultCover, id])
                 }
             }
 
@@ -469,8 +750,22 @@ router.post('/:id/hydrate-vault', (req, res) => {
                         matchedVideo = videos.find(v => (v.file_name || '').toLowerCase() === noteFn)
                     }
 
+                    if (!matchedVideo && note.youtubeId) {
+                        matchedVideo = videos.find(v => v.youtube_id && v.youtube_id === note.youtubeId)
+                    }
+
+                    if (!matchedVideo && note.videoUrl) {
+                        matchedVideo = videos.find(v => v.url && v.url === note.videoUrl)
+                    }
+
                     if (!matchedVideo && note.videoId) {
                         matchedVideo = videos.find(v => v.id === note.videoId)
+                    }
+
+                    if (!matchedVideo && (note.videoTitle || typeof note.videoOrder === 'number')) {
+                        matchedVideo =
+                            videos.find(v => note.videoTitle && v.title === note.videoTitle && (typeof note.videoOrder !== 'number' || v.order === note.videoOrder)) ||
+                            (typeof note.videoOrder === 'number' ? videos[note.videoOrder] : null)
                     }
 
                     if (matchedVideo) {
@@ -532,21 +827,34 @@ router.post('/:id/hydrate-vault', (req, res) => {
                 const rekeyedCardIds = new Map()
 
                 const hydratedGroups = Array.isArray(rawVaultCanvas.groups)
-                    ? rawVaultCanvas.groups.map(g => ({
-                        ...g,
-                        id: scopeCanvasId('canvas_groups', g.id, rekeyedGroupIds),
-                    }))
+                    ? rawVaultCanvas.groups.map(g => {
+                        let nextGroupId
+                        if (g.kind === 'video-artboard' && typeof g.lessonIdx === 'number') {
+                            nextGroupId = `vgroup-${id}-${g.lessonIdx}`
+                            if (g.id) rekeyedGroupIds.set(g.id, nextGroupId)
+                        } else {
+                            nextGroupId = scopeCanvasId('canvas_groups', g.id, rekeyedGroupIds)
+                        }
+                        return { ...g, id: nextGroupId }
+                    })
                     : undefined
 
                 const hydratedCards = Array.isArray(rawVaultCanvas.cards)
-                    ? rawVaultCanvas.cards.map(c => ({
-                        ...c,
-                        id: scopeCanvasId('canvas_nodes', c.id, rekeyedCardIds),
-                        noteId: c.noteId ? (rekeyedNoteIds.get(c.noteId) ?? c.noteId) : c.noteId,
-                        groupId: c.groupId ? (rekeyedGroupIds.get(c.groupId) ?? c.groupId) : c.groupId,
-                        htmlContent: rewriteMediaUrlCourseId(c.htmlContent || '', id),
-                        imageSrc: rewriteMediaUrlCourseId(c.imageSrc, id),
-                    }))
+                    ? rawVaultCanvas.cards.map(c => {
+                        const mappedOriginVideo =
+                            typeof c.originLessonIdx === 'number' && videos[c.originLessonIdx]
+                                ? videos[c.originLessonIdx].id
+                                : c.originVideoId
+                        return {
+                            ...c,
+                            id: scopeCanvasId('canvas_nodes', c.id, rekeyedCardIds),
+                            noteId: c.noteId ? (rekeyedNoteIds.get(c.noteId) ?? c.noteId) : c.noteId,
+                            groupId: c.groupId ? (rekeyedGroupIds.get(c.groupId) ?? c.groupId) : c.groupId,
+                            originVideoId: mappedOriginVideo,
+                            htmlContent: rewriteMediaUrlCourseId(c.htmlContent || '', id),
+                            imageSrc: rewriteMediaUrlCourseId(c.imageSrc, id),
+                        }
+                    })
                     : undefined
 
                 const hydratedLegacyNodes = Array.isArray(rawVaultCanvas.nodes)
@@ -705,26 +1013,17 @@ router.put('/:id', (req, res) => {
         }
 
         if (updateFields.length > 0) {
+            if (data.dateModified === undefined) {
+                updateFields.push('date_modified = ?')
+                params.push(new Date().toISOString())
+            }
             // Add ID to params
             params.push(id)
             run(`UPDATE courses SET ${updateFields.join(', ')} WHERE id = ?`, params)
         }
 
         // Sync metadata to .tutin/metadata.json
-        const updatedCourse = getOne('SELECT * FROM courses WHERE id = ?', [id])
-        if (updatedCourse?.folder_path && fs.existsSync(updatedCourse.folder_path)) {
-            let currentTags = []
-            try { currentTags = JSON.parse(updatedCourse.tags || '[]') } catch { }
-            saveVaultMetadata(updatedCourse.folder_path, {
-                title: updatedCourse.title,
-                originalTitle: updatedCourse.original_title,
-                instructor: updatedCourse.instructor,
-                language: updatedCourse.language,
-                tags: currentTags,
-                description: updatedCourse.description,
-                updatedAt: new Date().toISOString()
-            })
-        }
+        syncCourseVaultMetadata(id)
 
         res.json({ success: true })
     } catch (err) {

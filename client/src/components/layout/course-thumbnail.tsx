@@ -1,13 +1,19 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { apiUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import {
-  generateThumbnailSvg,
-  getCourseHue,
-  getCourseSeed,
-  getCourseCoverUrl,
-} from "@/lib/thumbnail-generator";
 import type { Course } from "@/lib/courses";
+
+function getCourseCoverUrl(
+  course: Pick<Course, "id"> & {
+    thumbnailUrl?: string | null | undefined;
+    thumbnailData?: string | null | undefined;
+  },
+): string | undefined {
+  const raw = course.thumbnailUrl || course.thumbnailData;
+  if (!raw || typeof raw !== "string") return undefined;
+  return raw.startsWith("/api/") ? apiUrl(raw) : raw;
+}
 
 interface CourseThumbnailProps {
   course: Pick<Course, "id" | "title"> & Partial<Course>;
@@ -15,9 +21,7 @@ interface CourseThumbnailProps {
 }
 
 export function CourseThumbnail({ course, className }: CourseThumbnailProps) {
-  const coverUrl = useMemo(() => {
-    return getCourseCoverUrl(course);
-  }, [course]);
+  const coverUrl = useMemo(() => getCourseCoverUrl(course), [course]);
 
   const imgRef = useRef<HTMLImageElement>(null);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
@@ -33,12 +37,6 @@ export function CourseThumbnail({ course, className }: CourseThumbnailProps) {
       setLoadedUrl(coverUrl);
     }
   }, [coverUrl]);
-
-  const seed = useMemo(() => getCourseSeed(course), [course]);
-
-  const hue = useMemo(() => getCourseHue(seed, course.thumbnailHue), [seed, course.thumbnailHue]);
-
-  const { svg } = useMemo(() => generateThumbnailSvg(seed, hue), [seed, hue]);
 
   if (coverUrl && !isErrored) {
     return (
@@ -62,12 +60,5 @@ export function CourseThumbnail({ course, className }: CourseThumbnailProps) {
     );
   }
 
-  return (
-    <div className={cn("relative size-full overflow-hidden bg-card select-none", className)}>
-      <div
-        className="size-full [&>svg]:size-full [&>svg]:block"
-        dangerouslySetInnerHTML={{ __html: svg }}
-      />
-    </div>
-  );
+  return <div className={cn("size-full select-none bg-secondary", className)} />;
 }

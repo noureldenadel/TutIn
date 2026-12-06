@@ -14,6 +14,7 @@ import { parseTsDuration } from '../utils/tsParser.js'
 import { normalizeCuesIntoClauses } from '../utils/aiTranslation.js'
 import {
     loadFullVaultData,
+    loadVaultCoverDataUrl,
     loadSubtitleTrackMeta,
     loadDubTrackMetaByAudioPath,
     mergeDubTrackMeta,
@@ -585,19 +586,79 @@ export async function scanCourseFolder(folderPath, onProgress, autoDetectThumbna
 
     // Check for existing portable .tutin vault
     const vaultData = loadFullVaultData(folderPath)
-    const finalTitle = vaultData?.metadata?.title || cleanCourseTitle(courseName)
-    const finalInstructor = vaultData?.metadata?.instructor || ''
-    const finalLanguage = vaultData?.metadata?.language || 'en'
+    const vaultMeta = vaultData?.metadata
+    const vaultCover = loadVaultCoverDataUrl(folderPath)
+    const vaultSourceType = vaultMeta?.sourceType || 'local'
+
+    // If this folder is a portable online/external course vault (0 local video files)
+    if (totalVideos === 0 && vaultMeta && vaultSourceType !== 'local') {
+        const curriculumModules = Array.isArray(vaultMeta.curriculum?.modules) ? vaultMeta.curriculum.modules : []
+        const curriculumVideos = Array.isArray(vaultMeta.curriculum?.videos) ? vaultMeta.curriculum.videos : []
+        const videosByModId = new Map()
+        for (const v of curriculumVideos) {
+            const key = v.moduleId || '__root__'
+            if (!videosByModId.has(key)) videosByModId.set(key, [])
+            videosByModId.get(key).push({
+                title: v.title || 'Lesson',
+                originalTitle: v.originalTitle || v.title || 'Lesson',
+                fileName: '',
+                filePath: '',
+                fileSize: 0,
+                duration: v.duration || 0,
+                order: v.order || 0,
+                youtubeId: v.youtubeId || null,
+                url: v.url || null
+            })
+        }
+
+        const previewModules = curriculumModules.map((m, idx) => {
+            const modVids = videosByModId.get(m.id) || []
+            return {
+                title: m.title || `Module ${idx + 1}`,
+                originalTitle: m.originalTitle || m.title,
+                folderPath: null,
+                order: m.order ?? idx,
+                videos: modVids,
+                subModules: [],
+                totalDuration: m.totalDuration || modVids.reduce((s, v) => s + (v.duration || 0), 0),
+                totalVideos: m.totalVideos || modVids.length
+            }
+        })
+
+        return {
+            title: vaultMeta.title || cleanCourseTitle(courseName),
+            originalTitle: vaultMeta.originalTitle || courseName,
+            folderPath,
+            sourceType: vaultSourceType,
+            courseUrl: vaultMeta.courseUrl || null,
+            instructor: vaultMeta.instructor || '',
+            language: vaultMeta.language || 'en',
+            totalDuration: vaultMeta.totalDuration || 0,
+            totalVideos: vaultMeta.totalVideos || curriculumVideos.length,
+            completedVideos: vaultMeta.completedVideos || 0,
+            completionPercentage: vaultMeta.completionPercentage || 0,
+            customMetadata: vaultMeta.customMetadata || null,
+            thumbnailData: vaultCover || thumbnailBase64 || vaultMeta.thumbnailData || null,
+            modules: previewModules,
+            vaultCurriculum: vaultMeta.curriculum || null,
+            vaultData
+        }
+    }
+
+    const finalTitle = vaultMeta?.title || cleanCourseTitle(courseName)
+    const finalInstructor = vaultMeta?.instructor || ''
+    const finalLanguage = vaultMeta?.language || 'en'
 
     return {
         title: finalTitle,
         originalTitle: courseName,
         folderPath,
+        sourceType: 'local',
         instructor: finalInstructor,
         language: finalLanguage,
         totalDuration,
         totalVideos,
-        thumbnailData: thumbnailBase64,
+        thumbnailData: vaultCover || thumbnailBase64 || null,
         modules,
         vaultData
     }

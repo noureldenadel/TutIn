@@ -11,20 +11,18 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
-  Trash2,
-  Upload,
   UploadCloud,
   Video,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { CourseThumbnail } from "@/components/layout/course-thumbnail";
+import { CourseCoverDropzone } from "@/components/modals/course-cover-dropzone";
 import { InstructorAvatar, hydrateInstructorAvatars } from "@/components/layout/instructor-avatar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TagInput } from "@/components/ui/tag-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { readAppSettings } from "@/lib/app-settings";
 import {
@@ -54,7 +52,6 @@ import {
   parseHoursMinutesToSeconds,
 } from "@/lib/format";
 import { SUPPORTED_LANGUAGES, normalizeLanguageCode } from "@/lib/languages";
-import { compressImageFileToBlob } from "@/lib/media-store";
 import { cn } from "@/lib/utils";
 
 export type AddCourseSource = "local" | "youtube" | "drive" | "link";
@@ -370,7 +367,6 @@ export function AddCourseModal({
   const [lessons, setLessons] = useState(1);
   const [duration, setDuration] = useState("01:00");
   const [tags, setTags] = useState<string[]>([]);
-  const [tagInput, setTagInput] = useState("");
   const [thumbnailData, setThumbnailData] = useState<string | null>(null);
 
   // Local folder scan state
@@ -386,7 +382,6 @@ export function AddCourseModal({
   const [isFetchingMeta, setIsFetchingMeta] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const coverInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -414,7 +409,6 @@ export function AddCourseModal({
     setLessons(1);
     setDuration("01:00");
     setTags([]);
-    setTagInput("");
     setThumbnailData(null);
     setManualPath("");
     setScannedLocal(null);
@@ -444,8 +438,9 @@ export function AddCourseModal({
       const initialExpand: Record<string, boolean> = {};
       if (result.modules[0]) initialExpand[`0:${result.modules[0].title}`] = true;
       setExpandedModules(initialExpand);
-      toast.success("Course folder scanned", {
-        description: `Found ${result.totalVideos} videos across ${result.modules.length} module(s)`,
+      const isOnlineVault = Boolean(result.sourceType && result.sourceType !== "local");
+      toast.success(isOnlineVault ? "Online course vault detected" : "Course folder scanned", {
+        description: `Found ${result.totalVideos} lesson(s) across ${result.modules.length} module(s)`,
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to scan course folder");
@@ -551,25 +546,6 @@ export function AddCourseModal({
     }
   };
 
-  const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !file.type.startsWith("image/")) return;
-    const compressed = await compressImageFileToBlob(file, 800, 0.82);
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setThumbnailData(ev.target?.result as string);
-    };
-    reader.readAsDataURL(compressed);
-  };
-
-  const handleAddTag = () => {
-    const trimmed = tagInput.trim();
-    if (trimmed && !tags.includes(trimmed) && tags.length < 10) {
-      setTags((prev) => [...prev, trimmed]);
-      setTagInput("");
-    }
-  };
-
   const handleSubmit = async () => {
     const resolvedInstructor = resolveKnownInstructorName(instructor.trim(), existingInstructors);
 
@@ -622,6 +598,8 @@ export function AddCourseModal({
             title,
             instructor: resolvedInstructor,
             language,
+            thumbnailData,
+            tags,
           });
         } else {
           const id = generateId("course_");
@@ -651,6 +629,8 @@ export function AddCourseModal({
           instructor: resolvedInstructor,
           language,
           courseUrl: url.trim(),
+          thumbnailData,
+          tags,
         });
       } else {
         const id = generateId("course_");
@@ -823,7 +803,7 @@ export function AddCourseModal({
                       value={manualPath}
                       onChange={(e) => setManualPath(e.target.value)}
                       placeholder="D:\Courses\Design Systems"
-                      className="rounded-lg border-0 bg-secondary/75 font-mono text-xs focus-visible:bg-background"
+                      className="rounded-lg border-0 bg-secondary/75 font-mono text-xs"
                     />
                     <Button
                       type="button"
@@ -895,55 +875,19 @@ export function AddCourseModal({
 
                 {/* Cover + Metadata Row */}
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-                  <div className="space-y-2 sm:w-44 shrink-0">
-                    <div className="aspect-video overflow-hidden rounded-lg bg-secondary">
-                      {thumbnailData ? (
-                        <img src={thumbnailData} alt={title} className="size-full object-cover" />
-                      ) : (
-                        <CourseThumbnail
-                          course={{
-                            id: title || "preview",
-                            title: title || "Preview",
-                            instructor: instructor.trim(),
-                          }}
-                        />
-                      )}
-                    </div>
-                    <div className="flex gap-1.5">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => coverInputRef.current?.click()}
-                        className="h-7 flex-1 rounded-md text-xs"
-                      >
-                        <Upload className="mr-1 size-3" /> Cover
-                      </Button>
-                      {thumbnailData && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setThumbnailData(null)}
-                          className="h-7 rounded-md px-2 text-destructive"
-                          aria-label="Remove cover"
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                      )}
-                      <input
-                        ref={coverInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleCoverUpload}
-                        className="sr-only"
-                      />
-                    </div>
+                  <div className="w-full shrink-0 space-y-1.5 sm:w-52">
+                    <Label className="block h-4 text-xs font-medium text-foreground">Cover</Label>
+                    <CourseCoverDropzone
+                      thumbnailUrl={thumbnailData}
+                      alt={title || "Course cover"}
+                      onChange={setThumbnailData}
+                      disabled={isSubmitting}
+                    />
                   </div>
 
-                  <div className="flex-1 space-y-3">
-                    <div className="space-y-1">
-                      <Label htmlFor="local-title" className="text-xs font-medium">
+                  <div className="min-w-0 flex-1 space-y-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="local-title" className="block h-4 text-xs font-medium">
                         Course title
                       </Label>
                       <Input
@@ -954,7 +898,7 @@ export function AddCourseModal({
                       />
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <InstructorFieldLabel htmlFor="local-inst" />
                         <InstructorAutocompleteInput
                           id="local-inst"
@@ -963,7 +907,7 @@ export function AddCourseModal({
                           options={existingInstructors}
                         />
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <div className="flex h-4 items-center">
                           <Label htmlFor="local-lang" className="text-xs font-medium">
                             Language
@@ -973,7 +917,7 @@ export function AddCourseModal({
                           id="local-lang"
                           value={language}
                           onChange={(e) => setLanguage(e.target.value)}
-                          className="h-10 w-full rounded-lg border-0 bg-secondary/75 px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="h-10 w-full rounded-lg border-0 bg-secondary/75 px-3 text-sm text-foreground focus-visible:outline-none"
                         >
                           {SUPPORTED_LANGUAGES.map((l) => (
                             <option key={l.code} value={l.code}>
@@ -1051,49 +995,66 @@ export function AddCourseModal({
                 </div>
               </div>
 
-              {/* Metadata Inputs */}
-              <div className="space-y-1.5">
-                <Label htmlFor="remote-title" className="text-xs font-medium text-foreground">
-                  Course title
-                </Label>
-                <Input
-                  id="remote-title"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Course name"
-                  className="rounded-lg border-0 bg-secondary/75 text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <InstructorFieldLabel htmlFor="remote-inst" />
-                  <InstructorAutocompleteInput
-                    id="remote-inst"
-                    value={instructor}
-                    onChange={setInstructor}
-                    options={existingInstructors}
+              {/* Cover + Metadata Row */}
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                <div className="w-full shrink-0 space-y-1.5 sm:w-52">
+                  <Label className="block h-4 text-xs font-medium text-foreground">Cover</Label>
+                  <CourseCoverDropzone
+                    thumbnailUrl={thumbnailData}
+                    alt={title || "Course cover"}
+                    onChange={setThumbnailData}
+                    disabled={isSubmitting}
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex h-4 items-center">
-                    <Label htmlFor="remote-lang" className="text-xs font-medium text-foreground">
-                      Language
+                <div className="min-w-0 flex-1 space-y-3">
+                  <div className="space-y-1.5">
+                    <Label
+                      htmlFor="remote-title"
+                      className="block h-4 text-xs font-medium text-foreground"
+                    >
+                      Course title
                     </Label>
+                    <Input
+                      id="remote-title"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="Course name"
+                      className="rounded-lg border-0 bg-secondary/75 text-sm"
+                    />
                   </div>
-                  <select
-                    id="remote-lang"
-                    value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
-                    className="h-10 w-full rounded-lg border-0 bg-secondary/75 px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {SUPPORTED_LANGUAGES.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <InstructorFieldLabel htmlFor="remote-inst" />
+                      <InstructorAutocompleteInput
+                        id="remote-inst"
+                        value={instructor}
+                        onChange={setInstructor}
+                        options={existingInstructors}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex h-4 items-center">
+                        <Label htmlFor="remote-lang" className="text-xs font-medium text-foreground">
+                          Language
+                        </Label>
+                      </div>
+                      <select
+                        id="remote-lang"
+                        value={language}
+                        onChange={(e) => setLanguage(e.target.value)}
+                        className="h-10 w-full rounded-lg border-0 bg-secondary/75 px-3 text-sm text-foreground focus-visible:outline-none"
+                      >
+                        {SUPPORTED_LANGUAGES.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1167,49 +1128,16 @@ export function AddCourseModal({
           {/* Tags */}
           {(scannedLocal || source !== "local") && (
             <div className="space-y-2 pt-1">
-              <Label className="text-xs font-medium text-foreground">Tags &amp; topics</Label>
-              <div className="flex gap-2">
-                <Input
-                  value={tagInput}
-                  onChange={(e) => setTagInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddTag();
-                    }
-                  }}
-                  placeholder="Type tag and press Enter"
-                  className="rounded-lg border-0 bg-secondary/75 text-sm"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={handleAddTag}
-                  className="rounded-md shrink-0"
-                >
-                  Add
-                </Button>
-              </div>
-              {tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-secondary/90 px-2.5 py-1 text-xs font-medium text-foreground"
-                    >
-                      {tag}
-                      <button
-                        type="button"
-                        onClick={() => setTags((prev) => prev.filter((t) => t !== tag))}
-                        className="text-muted-foreground hover:text-foreground"
-                        aria-label={`Remove ${tag}`}
-                      >
-                        <X className="size-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
+              <Label htmlFor="add-course-tags" className="block text-xs font-medium text-foreground">
+                Tags <span className="font-normal text-muted-foreground">(limit of 10)</span>
+              </Label>
+              <TagInput
+                id="add-course-tags"
+                tags={tags}
+                onChange={setTags}
+                maxTags={10}
+                disabled={isSubmitting}
+              />
             </div>
           )}
         </div>

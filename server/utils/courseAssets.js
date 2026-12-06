@@ -957,6 +957,108 @@ export function loadVaultMetadata(courseFolder) {
     )
 }
 
+export const VAULT_COVER_EXTENSIONS = ['webp', 'jpg', 'jpeg', 'png', 'gif']
+
+/**
+ * Find the existing portable cover file inside `<courseFolder>/.tutin/cover.<ext>`.
+ */
+export function getVaultCoverPath(courseFolder) {
+    if (!courseFolder) return null
+    const vaultDir = path.join(courseFolder, '.tutin')
+    for (const ext of VAULT_COVER_EXTENSIONS) {
+        const candidate = path.join(vaultDir, `cover.${ext}`)
+        if (fs.existsSync(candidate)) {
+            return candidate
+        }
+    }
+    return null
+}
+
+/**
+ * Remove any existing `<courseFolder>/.tutin/cover.<ext>` files.
+ */
+export function deleteVaultCover(courseFolder) {
+    if (!courseFolder) return
+    const vaultDir = path.join(courseFolder, '.tutin')
+    for (const ext of VAULT_COVER_EXTENSIONS) {
+        const candidate = path.join(vaultDir, `cover.${ext}`)
+        if (fs.existsSync(candidate)) {
+            try {
+                fs.unlinkSync(candidate)
+            } catch { /* ignore */ }
+        }
+    }
+}
+
+/**
+ * Persist a data-URL cover image to `<courseFolder>/.tutin/cover.<ext>`,
+ * or clear existing cover files when thumbnailData is null/empty or external URL.
+ */
+export function saveVaultCover(courseFolder, thumbnailData) {
+    if (!courseFolder || !fs.existsSync(courseFolder)) return null
+
+    if (typeof thumbnailData === 'string' && thumbnailData.startsWith('data:image/')) {
+        const match = thumbnailData.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/)
+        if (!match) return null
+
+        const subtype = match[1].toLowerCase()
+        const extMap = {
+            jpeg: 'jpg',
+            jpg: 'jpg',
+            webp: 'webp',
+            png: 'png',
+            gif: 'gif'
+        }
+        const ext = extMap[subtype] || 'webp'
+        const vaultDir = getVaultDir(courseFolder)
+        if (!vaultDir) return null
+
+        deleteVaultCover(courseFolder)
+
+        const fileName = `cover.${ext}`
+        const destPath = path.join(vaultDir, fileName)
+        const tmpPath = `${destPath}.tmp`
+        const buffer = Buffer.from(match[2], 'base64')
+        try {
+            fs.writeFileSync(tmpPath, buffer)
+            fs.renameSync(tmpPath, destPath)
+            return fileName
+        } catch {
+            try {
+                fs.writeFileSync(destPath, buffer)
+                return fileName
+            } catch (err) {
+                console.warn('[CourseAssets] Failed to save vault cover:', err.message)
+                return null
+            } finally {
+                if (fs.existsSync(tmpPath)) {
+                    try { fs.unlinkSync(tmpPath) } catch { /* ignore */ }
+                }
+            }
+        }
+    }
+
+    deleteVaultCover(courseFolder)
+    return null
+}
+
+/**
+ * Load `<courseFolder>/.tutin/cover.<ext>` as a data URL, or return null if none exists.
+ */
+export function loadVaultCoverDataUrl(courseFolder) {
+    const coverPath = getVaultCoverPath(courseFolder)
+    if (!coverPath) return null
+    try {
+        const buffer = fs.readFileSync(coverPath)
+        const ext = path.extname(coverPath).toLowerCase().replace('.', '')
+        const mime = ext === 'jpg' ? 'jpeg' : ext
+        return `data:image/${mime};base64,${buffer.toString('base64')}`
+    } catch (err) {
+        console.warn('[CourseAssets] Failed to load vault cover:', err.message)
+        return null
+    }
+}
+
 /**
  * Save video summary to <courseFolder>/.tutin/summaries/<relModPath>/<base>.md.
  */
@@ -1233,6 +1335,104 @@ export function loadFullVaultData(courseFolder) {
         totalSizeBytes: summary.totalSizeBytes,
         totalFileCount: summary.totalFileCount,
         vaultSummary: summary
+    }
+}
+
+// ── Online / External Course Vault Allocation & Relocation ─────
+
+/**
+ * Default root directory inside AppData for online/external course vaults.
+ */
+export function getDefaultOnlineCoursesRoot() {
+    return path.join(getDataDir(), 'online-courses')
+}
+
+/**
+ * Resolve the configured custom root folder, falling back to default AppData root.
+ */
+export function resolveOnlineCoursesRoot(customRoot) {
+    if (typeof customRoot === 'string' && customRoot.trim()) {
+        return path.resolve(customRoot.trim())
+    }
+    return getDefaultOnlineCoursesRoot()
+}
+
+/**
+ * Sanitize a course title into a cross-platform safe folder name.
+ */
+export function sanitizeCourseFolderName(title, fallback = 'Course') {
+    const cleaned = String(title || '')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[. ]+$/g, '')
+        .slice(0, 80)
+        .trim()
+    return cleaned || fallback
+}
+
+/**
+ * Find a non-colliding subfolder path `<rootDir>/<Safe Title>` (or ` (2)`, ` (3)`, ...)
+ * without pre-creating the directory on disk (safe for fs.renameSync targets).
+ */
+export function findUniqueCourseFolderPath(rootDir, courseTitle, selfPath = null) {
+    const resolvedRoot = path.resolve(rootDir)
+    const baseName = sanitizeCourseFolderName(courseTitle)
+    const normalizedSelf = selfPath ? path.resolve(selfPath).toLowerCase() : null
+
+    for (let attempt = 1; attempt <= 500; attempt++) {
+        const folderName = attempt === 1 ? baseName : `${baseName} (${attempt})`
+        const candidate = path.join(resolvedRoot, folderName)
+        const normalizedCandidate = path.resolve(candidate).toLowerCase()
+        if (normalizedSelf && normalizedCandidate === normalizedSelf) {
+            return candidate
+        }
+        if (!fs.existsSync(candidate)) {
+            return candidate
+        }
+    }
+    return path.join(resolvedRoot, `${baseName}_${Date.now()}`)
+}
+
+/**
+ * Create `<rootDir>/<Course Title>/.tutin/` for an online/external course and return `<Course Title>` path.
+ */
+export function allocateOnlineCourseFolder(rootDir, courseTitle, selfPath = null) {
+    const resolvedRoot = path.resolve(rootDir)
+    fs.mkdirSync(resolvedRoot, { recursive: true })
+    const folderPath = findUniqueCourseFolderPath(resolvedRoot, courseTitle, selfPath)
+    fs.mkdirSync(folderPath, { recursive: true })
+    getVaultDir(folderPath)
+    return folderPath
+}
+
+/**
+ * Safely move an existing directory (handling cross-drive EXDEV moves on Windows).
+ */
+export function moveDirectorySafe(srcDir, destDir) {
+    const resolvedSrc = path.resolve(srcDir)
+    const resolvedDest = path.resolve(destDir)
+    if (!fs.existsSync(resolvedSrc)) {
+        throw new Error(`Source directory not found: ${resolvedSrc}`)
+    }
+    const rel = path.relative(resolvedSrc, resolvedDest)
+    if (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+        throw new Error('Destination folder cannot be the same as or inside source folder')
+    }
+    if (fs.existsSync(resolvedDest)) {
+        throw new Error(`Destination already exists: ${resolvedDest}`)
+    }
+
+    fs.mkdirSync(path.dirname(resolvedDest), { recursive: true })
+    try {
+        fs.renameSync(resolvedSrc, resolvedDest)
+    } catch (err) {
+        if (err && err.code === 'EXDEV') {
+            fs.cpSync(resolvedSrc, resolvedDest, { recursive: true })
+            fs.rmSync(resolvedSrc, { recursive: true, force: true })
+        } else {
+            throw err
+        }
     }
 }
 

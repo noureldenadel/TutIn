@@ -37,7 +37,7 @@ Video courses live scattered across folders, YouTube playlists, and cloud drives
 
 | Pillar | What You Get |
 |---|---|
-| **Unified Course Library** | Import local course folders, YouTube playlists, Google Drive folders, or external courses. Deterministic geometric covers, instructor profiles, tag filters, and folder resync (`SyncPreviewModal`) keep moved files intact. |
+| **Unified Course Library** | Import local course folders, YouTube playlists, Google Drive folders, or external courses. Custom course covers, instructor profiles, tag filters, and folder resync (`SyncPreviewModal`) keep moved files intact. |
 | **Distraction-Free Study Player** | Plays `.mp4`, `.mkv`, `.webm`, `.mov`, `.m4v`, and MPEG-TS (`.ts`) streams plus YouTube/Drive embeds. Includes hold-to-`2×` speed boost, 3-second `Up next` countdown, native PiP, and full keyboard navigation. |
 | **Broadcast Captions & Transcripts** | Viewport-scaled draggable captions (`S`/`M`/`L`, `Box`/`Outline`), half-open `[start, end)` timestamp seeking, hover copy, and bidirectional drag-to-copy across cues. |
 | **29-Language AI Subtitles & Dubbing** | Local `faster-whisper` transcription (with WebGPU/WASM browser fallback), offline `NLLB-200` + OpenRouter Arabic dialect (`ar-eg` / `ar-sa`) translation, and dual-engine voice dubbing (`edge-tts` neural voices or local `XTTS-v2` instructor voice cloning with `Off` / `Music & SFX` Demucs stems). |
@@ -55,7 +55,7 @@ Video courses live scattered across folders, YouTube playlists, and cloud drives
 
 ## Portable Vault & Local AI
 
-Every local course folder stays self-contained inside `<courseFolder>/.tutin/`—copy a course folder to another machine and your notes, screenshots, subtitles, dubbed `.mp3` tracks, generation `.meta.json` sidecars, and whiteboard `canvas.json` travel right along with it.
+Every course stays self-contained inside `<courseFolder>/.tutin/`—whether local folders or online/external courses stored in AppData or your custom **Online courses folder** (`Settings -> Data`). Copy a course folder to another machine and your metadata, notes, screenshots, subtitles, dubbed `.mp3` tracks, generation `.meta.json` sidecars, and whiteboard `canvas.json` travel right along with it.
 
 ```text
 <courseFolder>/.tutin/

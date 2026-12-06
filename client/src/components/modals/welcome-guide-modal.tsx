@@ -10,7 +10,7 @@ import {
   HardDrive,
   HardDriveDownload,
   Languages,
-  LayoutGrid,
+  LayoutDashboard,
   Map,
   NotebookPen,
   SlidersHorizontal,
@@ -69,7 +69,7 @@ const SLIDES: GuideSlide[] = [
       "Capture timestamped notes in the player and arrange ideas spatially on the canvas.",
     items: [
       { icon: NotebookPen, text: "Rich notes with frame captures, crops, and timestamps" },
-      { icon: LayoutGrid, text: "Course Notes Canvas with grouped video artboards" },
+      { icon: LayoutDashboard, text: "Course Notes Canvas with grouped video artboards" },
       { icon: Sparkles, text: "Transcript search and structured lesson summaries" },
       { icon: Languages, text: "Voice-cloned audio dubbing and subtitle tracks" },
     ],

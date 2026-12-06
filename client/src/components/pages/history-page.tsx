@@ -250,7 +250,7 @@ export function HistoryPage() {
     <div className="mx-auto w-full max-w-[1440px] px-4 pb-8 pt-4 sm:px-8 sm:pb-12 sm:pt-8 lg:px-10">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
         <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">History</h1>
-        <label className="flex h-10 min-w-0 items-center gap-2 rounded-lg bg-secondary/75 px-3 transition-colors focus-within:bg-card focus-within:ring-2 focus-within:ring-ring/30 sm:h-11 sm:w-80 lg:w-96">
+        <label className="flex h-10 min-w-0 items-center gap-2 rounded-lg bg-secondary/75 px-3 transition-colors sm:h-11 sm:w-80 lg:w-96">
           <Search className="size-4 shrink-0 text-muted-foreground" />
           <input
             value={query}
@@ -390,7 +390,7 @@ function HistoryRow({
     <>
       <div className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-lg sm:w-44">
         <CourseThumbnail course={thumbnailCourse} className="size-full" />
-        <span className="duration-badge-text absolute bottom-1.5 right-1.5 z-10 inline-flex h-5 items-center justify-center rounded-sm bg-black/75 px-1.5 font-mono text-[10px] font-semibold tabular-nums text-white backdrop-blur-sm">
+        <span className="duration-badge-text absolute bottom-1.5 right-1.5 z-10 inline-flex h-5 items-center justify-center rounded-sm bg-[#18181b]/70 px-1.5 font-mono text-[10px] font-semibold tabular-nums text-white">
           {entry.durationLabel}
         </span>
         {!isExternalLink && (

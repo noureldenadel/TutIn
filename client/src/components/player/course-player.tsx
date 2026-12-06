@@ -26,7 +26,7 @@ import {
   Copy,
   Download,
   Gauge,
-  LayoutGrid,
+  LayoutDashboard,
   ListChecks,
   Maximize,
   MessageSquareText,
@@ -81,11 +81,13 @@ import {
   type CourseModuleSpec,
 } from "@/lib/course-lessons";
 import { apiRequest, apiUrl } from "@/lib/api";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   formatClockShort as fmtTime,
   formatDurationLabel,
   formatTimestamp as fmt,
   parseTimestampToSeconds as parseTs,
+  toLocalDateKey,
 } from "@/lib/format";
 import {
   createNoteOnServer,
@@ -162,9 +164,11 @@ const LazyImageLightboxModal = lazy(() =>
   })),
 );
 
+const MAX_SESSION_SLICE_SECONDS = 4 * 3600;
+
 interface StudySessionState {
   videoId: string;
-  startedAt: string;
+  startedAt: string | null;
   lastResumedAt: number | null;
   accumulatedSecs: number;
   startPosition: number;
@@ -173,16 +177,49 @@ interface StudySessionState {
   historyQualified: boolean;
 }
 
+function createStudySession(
+  videoId: string,
+  startPosition: number,
+  latestDuration: number,
+): StudySessionState {
+  return {
+    videoId,
+    startedAt: null,
+    lastResumedAt: null,
+    accumulatedSecs: 0,
+    startPosition,
+    latestPosition: startPosition,
+    latestDuration,
+    historyQualified: false,
+  };
+}
+
+function resumeActiveSessionSlice(sess: StudySessionState | null): void {
+  if (!sess) return;
+  if (sess.startedAt === null) {
+    sess.startedAt = new Date().toISOString();
+  }
+  if (sess.lastResumedAt === null) {
+    sess.lastResumedAt = Date.now();
+  }
+}
+
 function pauseActiveSessionSlice(sess: StudySessionState | null): void {
   if (!sess || sess.lastResumedAt === null) return;
-  sess.accumulatedSecs += Math.max(0, (Date.now() - sess.lastResumedAt) / 1000);
+  const elapsed = Math.min(
+    MAX_SESSION_SLICE_SECONDS,
+    Math.max(0, (Date.now() - sess.lastResumedAt) / 1000),
+  );
+  sess.accumulatedSecs += elapsed;
   sess.lastResumedAt = null;
 }
 
 function getActiveSessionSeconds(sess: StudySessionState | null): number {
   if (!sess) return 0;
   const live =
-    sess.lastResumedAt !== null ? Math.max(0, (Date.now() - sess.lastResumedAt) / 1000) : 0;
+    sess.lastResumedAt !== null
+      ? Math.min(MAX_SESSION_SLICE_SECONDS, Math.max(0, (Date.now() - sess.lastResumedAt) / 1000))
+      : 0;
   return sess.accumulatedSecs + live;
 }
 
@@ -828,7 +865,7 @@ export function CoursePlayer({
   );
 
   const flushStudySession = useCallback(
-    (keepalive = false) => {
+    (keepalive = false, rearm = false) => {
       const sess = studySessionRef.current;
       if (!sess) return;
       pauseActiveSessionSlice(sess);
@@ -840,7 +877,8 @@ export function CoursePlayer({
       const qualified =
         sess.historyQualified || sess.accumulatedSecs >= getHistoryThresholdSeconds(dur);
       const shouldSavePos = endPos > 0 && pendingSeekRef.current === null;
-      studySessionRef.current = null;
+      const startedAt = sess.startedAt ?? new Date().toISOString();
+      studySessionRef.current = rearm ? createStudySession(vid, 0, dur) : null;
 
       if (vid && (qualified || shouldSavePos)) {
         void updateVideoProgress(vid, endPos, dur, course.id, {
@@ -858,7 +896,8 @@ export function CoursePlayer({
             id: generateId("sess"),
             videoId: vid,
             courseId: course.id,
-            startedAt: sess.startedAt,
+            date: toLocalDateKey(new Date(startedAt)),
+            startedAt,
             endedAt: new Date().toISOString(),
             durationSeconds: secs,
             startPosition: Math.round(sess.startPosition),
@@ -902,16 +941,11 @@ export function CoursePlayer({
       setTime(0);
     }
 
-    studySessionRef.current = {
-      videoId: vid,
-      startedAt: new Date().toISOString(),
-      lastResumedAt: null,
-      accumulatedSecs: 0,
-      startPosition: pendingSeekRef.current ?? 0,
-      latestPosition: pendingSeekRef.current ?? 0,
-      latestDuration: currentLesson.durationSec || 0,
-      historyQualified: false,
-    };
+    studySessionRef.current = createStudySession(
+      vid,
+      pendingSeekRef.current ?? 0,
+      currentLesson.durationSec || 0,
+    );
 
     return () => {
       flushStudySession();
@@ -2193,9 +2227,7 @@ export function CoursePlayer({
       if (update.playerState === 1) {
         setPlaying(true);
         pendingSeekRef.current = null;
-        if (sess.lastResumedAt === null) {
-          sess.lastResumedAt = Date.now();
-        }
+        resumeActiveSessionSlice(sess);
       } else if (update.playerState === 2) {
         setPlaying(false);
         pendingSeekRef.current = null;
@@ -2213,7 +2245,7 @@ export function CoursePlayer({
           sess.latestPosition = sess.latestDuration;
           setTime(sess.latestDuration);
         }
-        flushStudySession();
+        flushStudySession(false, true);
         if (!currentLesson.isCompleted && !autoCompletedIdsRef.current.has(vid)) {
           autoCompletedIdsRef.current.add(vid);
           handleToggleLessonDone(active, true);
@@ -2256,6 +2288,7 @@ export function CoursePlayer({
       const sess = studySessionRef.current;
       if (!sess || sess.videoId !== vid) return;
 
+      if (!sess.startedAt) sess.startedAt = new Date().toISOString();
       sess.accumulatedSecs += 1;
       if (
         !sess.historyQualified &&
@@ -2914,14 +2947,10 @@ export function CoursePlayer({
                 onClick={handleVideoStageClick}
                 onPlay={() => {
                   setPlaying(true);
-                  if (studySessionRef.current && studySessionRef.current.lastResumedAt === null) {
-                    studySessionRef.current.lastResumedAt = Date.now();
-                  }
+                  resumeActiveSessionSlice(studySessionRef.current);
                 }}
                 onPlaying={() => {
-                  if (studySessionRef.current && studySessionRef.current.lastResumedAt === null) {
-                    studySessionRef.current.lastResumedAt = Date.now();
-                  }
+                  resumeActiveSessionSlice(studySessionRef.current);
                 }}
                 onWaiting={() => {
                   pauseActiveSessionSlice(studySessionRef.current);
@@ -2945,12 +2974,8 @@ export function CoursePlayer({
                     revealLessonCurtain(currentLesson.lessonId);
                   }
                   consumePendingAutoStart(media, currentLesson.lessonId);
-                  if (
-                    !media.paused &&
-                    studySessionRef.current &&
-                    studySessionRef.current.lastResumedAt === null
-                  ) {
-                    studySessionRef.current.lastResumedAt = Date.now();
+                  if (!media.paused) {
+                    resumeActiveSessionSlice(studySessionRef.current);
                   }
                 }}
                 onPause={(e) => {
@@ -3027,7 +3052,7 @@ export function CoursePlayer({
                   if (studySessionRef.current && endDur > 0) {
                     studySessionRef.current.latestPosition = endDur;
                   }
-                  flushStudySession();
+                  flushStudySession(false, true);
                   if (!currentLesson.isCompleted) {
                     handleToggleLessonDone(active, true);
                   }
@@ -4996,9 +5021,14 @@ function NotesTab({
     toast("Note deleted");
   };
 
-  const handleCopyNote = (html: string) => {
-    navigator.clipboard?.writeText(noteHtmlToMarkdown(html) || stripHtmlToText(html));
-    toast("Note copied");
+  const handleCopyNote = async (html: string) => {
+    const text = noteHtmlToMarkdown(html) || stripHtmlToText(html);
+    try {
+      await copyTextToClipboard(text);
+      toast("Note copied");
+    } catch {
+      toast.error("Could not copy note to clipboard");
+    }
   };
 
   const cancelEditor = () => {
@@ -5109,7 +5139,7 @@ function NotesTab({
                   onClick={() => setMenuOpen(false)}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
                 >
-                  <LayoutGrid className="size-3.5 text-muted-foreground" />
+                  <LayoutDashboard className="size-3.5 text-muted-foreground" />
                   <span>Open canvas</span>
                 </Link>
               </div>

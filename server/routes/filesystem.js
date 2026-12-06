@@ -99,9 +99,9 @@ router.post('/set-root', (req, res) => {
 // POST /api/fs/open-folder
 // Opens an existing local folder (or course folder) in the OS file explorer
 router.post('/open-folder', (req, res) => {
-    const { path: targetPath, courseId } = req.body || {}
+    const { path: targetPath, folderPath: bodyFolderPath, courseId } = req.body || {}
     try {
-        let folderPath = targetPath
+        let folderPath = targetPath || bodyFolderPath
         if (!folderPath && courseId) {
             const course = getOne('SELECT folder_path FROM courses WHERE id = ?', [courseId])
             folderPath = course?.folder_path

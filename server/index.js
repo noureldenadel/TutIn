@@ -46,19 +46,63 @@ const DEFAULT_PORT = 9474
 // MIDDLEWARE
 // ============================================
 
-// CORS — allow the React dev server (and any localhost origin)
+function isAllowedLanHostname(rawHostname) {
+    const hostname = String(rawHostname || '').toLowerCase().replace(/^\[|\]$/g, '')
+    if (!hostname) return false
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
+        return true
+    }
+    if (hostname.endsWith('.local')) {
+        return true
+    }
+
+    const parts = hostname.split('.')
+    if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p))) {
+        return false
+    }
+    const octets = parts.map(Number)
+    if (octets.some((n) => n < 0 || n > 255)) {
+        return false
+    }
+    const [a, b] = octets
+    return (
+        a === 10 ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168)
+    )
+}
+
+function isAllowedCorsOrigin(origin) {
+    try {
+        const parsed = new URL(origin)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return false
+        }
+        return isAllowedLanHostname(parsed.hostname)
+    } catch {
+        return false
+    }
+}
+
+// CORS — allow local and private-LAN dev/client origins strictly by parsed hostname
 app.use(cors({
     origin: (origin, callback) => {
-        // Allow requests with no origin (same-origin, curl, etc.)
+        // Allow requests with no origin (same-origin GET, curl, etc.)
         if (!origin) return callback(null, true)
-        // Allow any localhost origin
-        if (origin.includes('localhost') || origin.includes('127.0.0.1')) {
+        if (isAllowedCorsOrigin(origin)) {
             return callback(null, true)
         }
         callback(new Error('CORS not allowed'), false)
     },
     credentials: true,
 }))
+
+app.use((err, req, res, next) => {
+    if (err?.message === 'CORS not allowed') {
+        return res.status(403).json({ error: 'CORS not allowed' })
+    }
+    return next(err)
+})
 
 // Parse JSON bodies (generous limit for base64 images)
 app.use(express.json({ limit: '50mb' }))

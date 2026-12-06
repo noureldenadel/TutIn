@@ -49,16 +49,20 @@ import {
   COURSES_CHANGED_EVENT,
   COURSE_UPDATED_EVENT,
   fetchCourses,
+  fetchOnlineStorageInfo,
   openFolderInExplorer,
+  relocateOnlineCourseVaults,
   useCoursesList,
+  type OnlineStorageInfo,
 } from "@/lib/courses";
+import { pickFolder } from "@/lib/file-system";
 import { hydrateInstructorAvatars } from "@/components/layout/instructor-avatar";
 import {
   clearAllSessionUiState,
   clearCustomDictionaryLocal,
   DEFAULT_APP_SETTINGS,
   DEFAULT_OPENROUTER_MODEL,
-  THEME_PRESETS,
+  flushPendingServerSettingsSync,
   hydrateAppSettingsFromServer,
   readAppSettings,
   writeAppSettings,
@@ -68,7 +72,6 @@ import {
   type DubVoiceEngine,
   type DubVoiceGender,
   type ThemeMode,
-  type ThemePreset,
   type WhisperModelPreset,
 } from "@/lib/app-settings";
 
@@ -207,19 +210,13 @@ export function SettingsModal({
   open,
   onOpenChange,
   theme,
-  isDark = false,
   onThemeChange,
-  themePreset,
-  onThemePresetChange,
   onOpenWelcomeGuide,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   theme: ThemeMode;
-  isDark?: boolean;
   onThemeChange: (theme: ThemeMode) => void;
-  themePreset: ThemePreset;
-  onThemePresetChange: (preset: ThemePreset) => void;
   onOpenWelcomeGuide?: () => void;
 }) {
   const { courses, refresh: refreshCourses } = useCoursesList();
@@ -238,6 +235,9 @@ export function SettingsModal({
 
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [dataBusy, setDataBusy] = useState(false);
+  const [onlineStorage, setOnlineStorage] = useState<OnlineStorageInfo | null>(null);
+  const [pendingRelocateRoot, setPendingRelocateRoot] = useState<string | null>(null);
+  const [relocatingStorage, setRelocatingStorage] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [showGoogleApiKey, setShowGoogleApiKey] = useState(false);
   const [dubHardwareInfo, setDubHardwareInfo] = useState<DubHardwareInfo | null>(null);
@@ -279,12 +279,18 @@ export function SettingsModal({
     setDataStats((prev) => ({ ...prev, coursesCount: courses.length }));
   }, [courses.length]);
 
+  const loadOnlineStorage = useCallback(async () => {
+    const info = await fetchOnlineStorageInfo();
+    if (info) setOnlineStorage(info);
+  }, []);
+
   useEffect(() => {
     if (!open || activeTab !== "data") return;
     const controller = new AbortController();
     void loadDataStats(controller.signal);
+    void loadOnlineStorage();
     return () => controller.abort();
-  }, [open, activeTab, loadDataStats]);
+  }, [open, activeTab, loadDataStats, loadOnlineStorage]);
 
   useEffect(() => {
     if (!open || (activeTab !== "voice" && activeTab !== "data")) return;
@@ -320,6 +326,70 @@ export function SettingsModal({
         void refreshCourses();
       });
     }
+  };
+
+  const handleRelocateOnlineVaults = async (targetRoot: string) => {
+    setRelocatingStorage(true);
+    try {
+      const result = await relocateOnlineCourseVaults(targetRoot);
+      const total = result.movedCount + result.materializedCount;
+      if (result.failed.length > 0) {
+        toast.warning(`Synced ${total} course(s), ${result.failed.length} failed`);
+      } else if (total > 0) {
+        toast.success(`Synced ${total} online course folder(s)`);
+      } else {
+        toast.success("Online course folders up to date");
+      }
+      await loadOnlineStorage();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to move online course folders");
+    } finally {
+      setRelocatingStorage(false);
+    }
+  };
+
+  const applyOnlineFolderChoice = async (nextRoot: string, moveExisting: boolean) => {
+    setPendingRelocateRoot(null);
+    updateSetting("onlineCoursesFolder", nextRoot);
+    await flushPendingServerSettingsSync();
+    if (moveExisting) {
+      await handleRelocateOnlineVaults(nextRoot);
+    } else {
+      await loadOnlineStorage();
+    }
+  };
+
+  const handleChooseOnlineFolder = async () => {
+    try {
+      const picked = await pickFolder();
+      if (!picked?.path) return;
+      const pickedNorm = picked.path.trim().toLowerCase();
+      const currentEffective = (onlineStorage?.effectiveRoot ?? "").trim().toLowerCase();
+      if (pickedNorm === currentEffective && settings.onlineCoursesFolder) return;
+      if (
+        onlineStorage &&
+        onlineStorage.onlineCoursesCount > 0 &&
+        pickedNorm !== currentEffective
+      ) {
+        setPendingRelocateRoot(picked.path);
+        return;
+      }
+      updateSetting("onlineCoursesFolder", picked.path);
+      await flushPendingServerSettingsSync();
+      await loadOnlineStorage();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to select folder");
+    }
+  };
+
+  const handleResetOnlineFolder = () => {
+    if (!settings.onlineCoursesFolder) return;
+    if (onlineStorage && onlineStorage.onlineCoursesCount > 0) {
+      setPendingRelocateRoot("");
+      return;
+    }
+    updateSetting("onlineCoursesFolder", "");
+    void flushPendingServerSettingsSync().then(() => loadOnlineStorage());
   };
 
   const handleExportBackup = async () => {
@@ -408,7 +478,6 @@ export function SettingsModal({
       ) {
         onThemeChange(nextSettings.theme);
       }
-      onThemePresetChange(nextSettings.themePreset);
 
       window.dispatchEvent(new CustomEvent(COURSES_CHANGED_EVENT));
       window.dispatchEvent(new CustomEvent(COURSE_UPDATED_EVENT));
@@ -442,7 +511,6 @@ export function SettingsModal({
       writeAppSettings(DEFAULT_APP_SETTINGS, { skipServerSync: true });
       setSettings(DEFAULT_APP_SETTINGS);
       onThemeChange("system");
-      onThemePresetChange(DEFAULT_APP_SETTINGS.themePreset);
 
       await Promise.all([hydrateInstructorAvatars(true), fetchCourses(true)]);
       window.dispatchEvent(new CustomEvent(COURSES_CHANGED_EVENT));
@@ -463,7 +531,6 @@ export function SettingsModal({
     setSettings(DEFAULT_APP_SETTINGS);
     writeAppSettings(DEFAULT_APP_SETTINGS);
     onThemeChange("system");
-    onThemePresetChange(DEFAULT_APP_SETTINGS.themePreset);
     toast.success("Preferences reset to defaults");
   };
 
@@ -552,47 +619,6 @@ export function SettingsModal({
                         { value: "system", label: "System" },
                       ]}
                     />
-                  </div>
-
-                  <div className="space-y-3 py-5">
-                    <Label className="text-sm font-medium">Theme</Label>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                      {THEME_PRESETS.map((preset) => {
-                        const selected = themePreset === preset.id;
-                        const swatch = isDark ? preset.darkSwatch : preset.lightSwatch;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => onThemePresetChange(preset.id)}
-                            aria-pressed={selected}
-                            className={cn(
-                              "flex flex-col gap-2 rounded-lg px-3 py-2.5 text-left transition-all",
-                              selected
-                                ? "bg-card text-foreground shadow-card ring-1 ring-foreground/25 dark:bg-accent"
-                                : "bg-secondary/50 text-muted-foreground hover:bg-secondary hover:text-foreground",
-                            )}
-                          >
-                            <span
-                              className="flex h-4 w-full overflow-hidden rounded-[4px] ring-1 ring-border/70"
-                              aria-hidden="true"
-                            >
-                              <span className="flex-1" style={{ backgroundColor: swatch[0] }} />
-                              <span className="flex-1" style={{ backgroundColor: swatch[1] }} />
-                              <span className="flex-1" style={{ backgroundColor: swatch[2] }} />
-                            </span>
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="text-xs font-semibold text-foreground">
-                                {preset.label}
-                              </span>
-                              <span className="truncate text-[10.5px] text-muted-foreground">
-                                {preset.hint.split(" · ")[1] ?? preset.hint}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
 
                   <div className="flex items-center justify-between gap-4 py-5">
@@ -969,6 +995,81 @@ export function SettingsModal({
                   </div>
 
                   <div className="space-y-2.5 border-t border-border/50 pt-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium">Online courses folder</span>
+                      {!settings.onlineCoursesFolder && (
+                        <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                          Default
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-mono text-xs text-muted-foreground break-all">
+                      {settings.onlineCoursesFolder ||
+                        onlineStorage?.defaultRoot ||
+                        "AppData/TutIn/online-courses"}
+                    </p>
+                    {settings.onlineCoursesFolder &&
+                      onlineStorage &&
+                      !onlineStorage.effectiveRootExists && (
+                        <p className="text-xs text-destructive">Folder not found on disk.</p>
+                      )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={relocatingStorage || dataBusy}
+                        onClick={() => void handleChooseOnlineFolder()}
+                        className="gap-1.5"
+                      >
+                        <FolderOpen className="size-3.5" />
+                        Choose
+                      </Button>
+                      {onlineStorage?.effectiveRootExists && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={relocatingStorage}
+                          onClick={() => {
+                            const target =
+                              settings.onlineCoursesFolder || onlineStorage.effectiveRoot;
+                            if (target) void openFolderInExplorer(target);
+                          }}
+                        >
+                          Open
+                        </Button>
+                      )}
+                      {settings.onlineCoursesFolder && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={relocatingStorage || dataBusy}
+                          onClick={handleResetOnlineFolder}
+                        >
+                          Use default
+                        </Button>
+                      )}
+                      {(onlineStorage?.relocatableCount ?? 0) > 0 && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={relocatingStorage || dataBusy}
+                          onClick={() =>
+                            void handleRelocateOnlineVaults(settings.onlineCoursesFolder)
+                          }
+                        >
+                          {relocatingStorage
+                            ? "Moving…"
+                            : `Move existing (${onlineStorage?.relocatableCount})`}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 border-t border-border/50 pt-5">
                     <span className="text-sm font-medium">Workspace backup</span>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <Button
@@ -1187,6 +1288,41 @@ export function SettingsModal({
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        open={pendingRelocateRoot !== null}
+        onOpenChange={(isOpen) => !isOpen && setPendingRelocateRoot(null)}
+      >
+        <AlertDialogContent className="rounded-xl border-0 shadow-workspace">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Move existing online courses?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {onlineStorage?.onlineCoursesCount ?? 0} online course(s) are stored in the previous
+              location.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              onClick={() => {
+                if (pendingRelocateRoot !== null) {
+                  void applyOnlineFolderChoice(pendingRelocateRoot, false);
+                }
+              }}
+            >
+              New courses only
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pendingRelocateRoot !== null) {
+                  void applyOnlineFolderChoice(pendingRelocateRoot, true);
+                }
+              }}
+            >
+              Move &amp; update
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={confirmResetAll} onOpenChange={setConfirmResetAll}>
         <AlertDialogContent className="rounded-xl border-0 shadow-workspace">

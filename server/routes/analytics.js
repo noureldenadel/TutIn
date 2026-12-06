@@ -16,6 +16,26 @@ router.get('/', (req, res) => {
     }
 })
 
+// GET /api/analytics/summary
+router.get('/summary', (req, res) => {
+    try {
+        const days = getAll('SELECT date, watch_time_seconds, sessions_count FROM analytics ORDER BY date ASC')
+        const watchTimeByCourse = getAll(
+            'SELECT course_id AS courseId, SUM(duration_seconds) AS seconds FROM watch_sessions GROUP BY course_id'
+        )
+        const completedRows = getAll(
+            'SELECT completed_at AS completedAt FROM videos WHERE is_completed = 1 AND completed_at IS NOT NULL'
+        )
+        res.json({
+            days,
+            watchTimeByCourse,
+            completedTimestamps: completedRows.map(r => r.completedAt)
+        })
+    } catch (err) {
+        res.status(500).json({ error: err.message })
+    }
+})
+
 // POST /api/analytics/session
 router.post('/session', (req, res) => {
     const data = req.body
@@ -23,8 +43,25 @@ router.post('/session', (req, res) => {
         return res.status(400).json({ error: 'Missing required fields' })
     }
 
+    const duration = Math.min(14400, Math.max(0, Math.round(Number(data.durationSeconds) || 0)))
+    if (duration <= 0) {
+        return res.status(200).json({ success: true, ignored: true })
+    }
+
+    const date =
+        typeof data.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.date)
+            ? data.date
+            : String(data.startedAt).split('T')[0]
+
     try {
+        let duplicate = false
         transaction(() => {
+            const existingSession = getOne('SELECT id FROM watch_sessions WHERE id = ?', [data.id])
+            if (existingSession) {
+                duplicate = true
+                return
+            }
+
             // 1. Insert the watch session
             run(`
                 INSERT INTO watch_sessions (
@@ -33,15 +70,11 @@ router.post('/session', (req, res) => {
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             `, [
                 data.id, data.videoId, data.courseId, data.startedAt,
-                data.endedAt || null, data.durationSeconds || 0,
-                data.startPosition || 0, data.endPosition || 0
+                data.endedAt || null, duration,
+                Number(data.startPosition) || 0, Number(data.endPosition) || 0
             ])
 
             // 2. Update daily analytics
-            const date = data.startedAt.split('T')[0] // YYYY-MM-DD
-            const duration = data.durationSeconds || 0
-
-            // Get existing or create new
             const existing = getOne('SELECT * FROM analytics WHERE date = ?', [date])
             
             if (existing) {
@@ -70,7 +103,7 @@ router.post('/session', (req, res) => {
             }
         })
         
-        res.status(201).json({ success: true })
+        res.status(duplicate ? 200 : 201).json({ success: true, ...(duplicate ? { duplicate: true } : {}) })
     } catch (err) {
         res.status(500).json({ error: err.message })
     }

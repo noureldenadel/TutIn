@@ -1,17 +1,15 @@
-import { useState, useEffect, useRef } from "react";
-import { Clock, Globe, Image as ImageIcon, Plus, Trash2, Upload, X } from "lucide-react";
+import { useState, useEffect } from "react";
 import { toast } from "sonner";
 
-import { CourseThumbnail } from "@/components/layout/course-thumbnail";
+import { CourseCoverDropzone } from "@/components/modals/course-cover-dropzone";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TagInput } from "@/components/ui/tag-input";
 import { isDirectLinkCourse, updateCourse, type Course } from "@/lib/courses";
 import { SUPPORTED_LANGUAGES, normalizeLanguageCode } from "@/lib/languages";
-import { compressImageFileToBlob } from "@/lib/media-store";
 import { parseDurationToSeconds } from "@/lib/course-lessons";
-import { cn } from "@/lib/utils";
 
 export interface EditCourseModalProps {
   open: boolean;
@@ -26,7 +24,6 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
   const [instructor, setInstructor] = useState("");
   const [language, setLanguage] = useState("en");
   const [tags, setTags] = useState<string[]>([]);
-  const [tagInput, setTagInput] = useState("");
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [thumbnailChanged, setThumbnailChanged] = useState(false);
   const [courseUrl, setCourseUrl] = useState("");
@@ -34,7 +31,6 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
   const [completedLessons, setCompletedLessons] = useState(0);
   const [duration, setDuration] = useState("");
   const [isSaving, setIsSaving] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (course && open) {
@@ -57,40 +53,6 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
   if (!course) return null;
 
   const isLinkCourse = isDirectLinkCourse(course);
-
-  const handleAddTag = () => {
-    const trimmed = tagInput.trim();
-    if (trimmed && !tags.includes(trimmed) && tags.length < 10) {
-      setTags((prev) => [...prev, trimmed]);
-      setTagInput("");
-    }
-  };
-
-  const handleRemoveTag = (tagToRemove: string) => {
-    setTags((prev) => prev.filter((t) => t !== tagToRemove));
-  };
-
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      toast.error("Please upload an image file");
-      return;
-    }
-    try {
-      const compressed = await compressImageFileToBlob(file, 800, 0.82);
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        setThumbnailUrl(dataUrl);
-        setThumbnailChanged(true);
-        toast.success("Cover image ready");
-      };
-      reader.readAsDataURL(compressed);
-    } catch {
-      toast.error("Failed to load image");
-    }
-  };
 
   const handleSave = async () => {
     if (!title.trim()) {
@@ -168,170 +130,100 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-4 custom-scrollbar sm:p-6">
-          <div className="space-y-6">
-            {/* Cover preview & actions */}
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-              <div className="relative aspect-video w-full max-w-[200px] shrink-0 overflow-hidden rounded-xl bg-secondary shadow-card">
-                {thumbnailUrl ? (
-                  <img src={thumbnailUrl} alt={title} className="size-full object-cover" />
-                ) : (
-                  <CourseThumbnail
-                    course={{ ...course, thumbnailUrl: undefined, thumbnailData: null }}
-                  />
-                )}
-              </div>
-
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <p className="text-sm font-medium text-foreground">Cover</p>
-                  <p className="text-xs text-muted-foreground">
-                    {thumbnailUrl ? "Custom uploaded image" : "Generated course artwork"}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="gap-1.5 rounded-md"
-                  >
-                    <Upload className="size-3.5" /> Upload image
-                  </Button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileUpload}
-                    className="sr-only"
-                  />
-
-                  {thumbnailUrl && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setThumbnailUrl(null);
-                        setThumbnailChanged(true);
-                      }}
-                      className="gap-1.5 rounded-md text-destructive hover:text-destructive"
-                    >
-                      <Trash2 className="size-3.5" /> Revert artwork
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Course details */}
-            <div className="space-y-5 border-t border-border/50 pt-5">
-              <div className="space-y-2.5">
-                <Label htmlFor="course-title" className="block text-xs font-medium text-foreground">
-                  Course title
-                </Label>
-                <Input
-                  id="course-title"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Design Systems"
-                  className="rounded-lg border-0 bg-secondary/75 text-sm focus-visible:bg-background"
+          <div className="space-y-5">
+            {/* Cover + Primary Details */}
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+              <div className="w-full shrink-0 space-y-1.5 sm:w-52">
+                <Label className="block h-4 text-xs font-medium text-foreground">Cover</Label>
+                <CourseCoverDropzone
+                  thumbnailUrl={thumbnailUrl}
+                  alt={title || course.title}
+                  onChange={(next) => {
+                    setThumbnailUrl(next);
+                    setThumbnailChanged(true);
+                  }}
+                  disabled={isSaving}
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-2.5">
+              <div className="min-w-0 flex-1 space-y-3">
+                <div className="space-y-1.5">
                   <Label
-                    htmlFor="course-instructor"
-                    className="block text-xs font-medium text-foreground"
+                    htmlFor="course-title"
+                    className="block h-4 text-xs font-medium text-foreground"
                   >
-                    Instructor
+                    Course title
                   </Label>
                   <Input
-                    id="course-instructor"
-                    value={instructor}
-                    onChange={(e) => setInstructor(e.target.value)}
-                    placeholder="e.g. Maya Chen"
-                    className="rounded-lg border-0 bg-secondary/75 text-sm focus-visible:bg-background"
+                    id="course-title"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="e.g. Design Systems"
+                    className="rounded-lg border-0 bg-secondary/75 text-sm"
                   />
                 </div>
 
-                <div className="space-y-2.5">
-                  <Label
-                    htmlFor="course-language"
-                    className="block text-xs font-medium text-foreground"
-                  >
-                    Language
-                  </Label>
-                  <select
-                    id="course-language"
-                    value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
-                    className="h-10 w-full rounded-lg border-0 bg-secondary/75 px-3 text-sm text-foreground focus-visible:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {SUPPORTED_LANGUAGES.map((lang) => (
-                      <option key={lang.code} value={lang.code}>
-                        {lang.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                <Label className="block text-xs font-medium text-foreground">
-                  Tags &amp; topics
-                </Label>
-                <div className="flex gap-2">
-                  <Input
-                    value={tagInput}
-                    onChange={(e) => setTagInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleAddTag();
-                      }
-                    }}
-                    placeholder="Type tag and press Enter"
-                    className="rounded-lg border-0 bg-secondary/75 text-sm focus-visible:bg-background"
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={handleAddTag}
-                    className="shrink-0 rounded-md"
-                  >
-                    <Plus className="mr-1 size-4" /> Add
-                  </Button>
-                </div>
-
-                {tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-secondary/90 px-2.5 py-1 text-xs font-medium text-foreground"
-                      >
-                        {tag}
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveTag(tag)}
-                          className="text-muted-foreground hover:text-foreground"
-                          aria-label={`Remove ${tag}`}
-                        >
-                          <X className="size-3" />
-                        </button>
-                      </span>
-                    ))}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label
+                      htmlFor="course-instructor"
+                      className="block h-4 text-xs font-medium text-foreground"
+                    >
+                      Instructor
+                    </Label>
+                    <Input
+                      id="course-instructor"
+                      value={instructor}
+                      onChange={(e) => setInstructor(e.target.value)}
+                      placeholder="e.g. Maya Chen"
+                      className="rounded-lg border-0 bg-secondary/75 text-sm"
+                    />
                   </div>
-                )}
+
+                  <div className="space-y-1.5">
+                    <Label
+                      htmlFor="course-language"
+                      className="block h-4 text-xs font-medium text-foreground"
+                    >
+                      Language
+                    </Label>
+                    <select
+                      id="course-language"
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="h-10 w-full rounded-lg border-0 bg-secondary/75 px-3 text-sm text-foreground focus-visible:outline-none"
+                    >
+                      {SUPPORTED_LANGUAGES.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
 
+            {/* Tags */}
+            <div className="space-y-2 border-t border-border/50 pt-4">
+              <Label
+                htmlFor="edit-course-tags"
+                className="block text-xs font-medium text-foreground"
+              >
+                Tags <span className="font-normal text-muted-foreground">(limit of 10)</span>
+              </Label>
+              <TagInput
+                id="edit-course-tags"
+                tags={tags}
+                onChange={setTags}
+                maxTags={10}
+                disabled={isSaving}
+              />
+            </div>
+
             {isLinkCourse && (
-              <div className="space-y-5 border-t border-border/50 pt-5">
-                <div className="space-y-2.5">
+              <div className="space-y-4 border-t border-border/50 pt-4">
+                <div className="space-y-2">
                   <Label htmlFor="course-url" className="block text-xs font-medium text-foreground">
                     Course or playlist URL
                   </Label>
@@ -340,12 +232,12 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
                     value={courseUrl}
                     onChange={(e) => setCourseUrl(e.target.value)}
                     placeholder="https://..."
-                    className="rounded-lg border-0 bg-secondary/75 text-sm focus-visible:bg-background"
+                    className="rounded-lg border-0 bg-secondary/75 text-sm"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <Label
                       htmlFor="total-lessons"
                       className="block text-xs font-medium text-foreground"
@@ -358,11 +250,11 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
                       min={1}
                       value={lessons}
                       onChange={(e) => setLessons(Math.max(1, parseInt(e.target.value) || 1))}
-                      className="rounded-lg border-0 bg-secondary/75 text-sm focus-visible:bg-background"
+                      className="rounded-lg border-0 bg-secondary/75 text-sm"
                     />
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <Label
                       htmlFor="completed-lessons"
                       className="block text-xs font-medium text-foreground"
@@ -380,11 +272,11 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
                           Math.max(0, Math.min(lessons, parseInt(e.target.value) || 0)),
                         )
                       }
-                      className="rounded-lg border-0 bg-secondary/75 text-sm focus-visible:bg-background"
+                      className="rounded-lg border-0 bg-secondary/75 text-sm"
                     />
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <Label
                       htmlFor="course-duration"
                       className="block text-xs font-medium text-foreground"
@@ -396,7 +288,7 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
                       value={duration}
                       onChange={(e) => setDuration(e.target.value)}
                       placeholder="e.g. 5h 30m"
-                      className="rounded-lg border-0 bg-secondary/75 text-sm focus-visible:bg-background"
+                      className="rounded-lg border-0 bg-secondary/75 text-sm"
                     />
                   </div>
                 </div>

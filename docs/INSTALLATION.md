@@ -21,7 +21,7 @@ Double-click [`start-dev.bat`](../start-dev.bat) in the repository root. It auto
 1. Verifies Node.js and npm are installed.
 2. Installs missing npm packages in the root workspace, `server/`, and `client/`.
 3. Starts the Express backend (`http://127.0.0.1:9474`) and Vite frontend (`http://127.0.0.1:5173`).
-4. Opens TutIn in your default browser.
+4. Waits until both servers are ready, then opens TutIn in your default browser.
 
 ---
 

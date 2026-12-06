@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { spawn } from 'child_process'
 import { getAll, getOne, run, transaction } from '../database.js'
-import { recalculateCourseProgress } from './courses.js'
+import { recalculateCourseProgress, syncCourseVaultMetadata } from './courses.js'
 import { syncCourseNotesToVault } from './notes.js'
 import { deleteLinkedCanvasNodesForNotes, syncCourseCanvasToVault } from './canvas.js'
 import { getFfmpegPath } from '../utils/ffmpeg.js'
@@ -211,6 +211,7 @@ router.post('/', (req, res) => {
             data.hasTranscript ? 1 : 0, data.hasSummary ? 1 : 0
         ])
         recalculateCourseProgress(data.courseId)
+        syncCourseVaultMetadata(data.courseId)
         res.status(201).json({ success: true, id: data.id })
     } catch (err) {
         res.status(500).json({ error: err.message })
@@ -306,6 +307,7 @@ router.put('/:id', (req, res) => {
         if (data.duration !== undefined || data.isCompleted !== undefined) {
             recalculateCourseProgress(video.course_id)
         }
+        syncCourseVaultMetadata(video.course_id)
 
         res.json({ success: true })
     } catch (err) {
@@ -422,6 +424,7 @@ router.delete('/:id', (req, res) => {
             recalculateCourseProgress(video.course_id)
             if (noteIds.length > 0) syncCourseNotesToVault(video.course_id)
             if (removedCanvasNodes > 0) syncCourseCanvasToVault(video.course_id)
+            syncCourseVaultMetadata(video.course_id)
         }
         res.json({ success: true })
     } catch (err) {

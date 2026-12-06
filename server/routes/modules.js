@@ -1,6 +1,6 @@
 import express from 'express'
 import { getAll, getOne, run, transaction } from '../database.js'
-import { recalculateCourseProgress } from './courses.js'
+import { recalculateCourseProgress, syncCourseVaultMetadata } from './courses.js'
 import { syncCourseNotesToVault } from './notes.js'
 import { deleteLinkedCanvasNodesForNotes, syncCourseCanvasToVault } from './canvas.js'
 
@@ -52,6 +52,7 @@ router.post('/', (req, res) => {
             data.folderPath || null, data.order || 0, data.totalDuration || 0,
             data.totalVideos || 0, data.completedVideos || 0, data.dateAdded || now
         ])
+        syncCourseVaultMetadata(data.courseId)
         res.status(201).json({ success: true, id: data.id })
     } catch (err) {
         res.status(500).json({ error: err.message })
@@ -96,6 +97,7 @@ router.put('/:id', (req, res) => {
 
         params.push(id)
         run(`UPDATE modules SET ${updateFields.join(', ')} WHERE id = ?`, params)
+        syncCourseVaultMetadata(mod.course_id)
         res.json({ success: true })
     } catch (err) {
         res.status(500).json({ error: err.message })
@@ -123,6 +125,7 @@ router.delete('/:id', (req, res) => {
             recalculateCourseProgress(mod.course_id)
             if (noteIds.length > 0) syncCourseNotesToVault(mod.course_id)
             if (removedCanvasNodes > 0) syncCourseCanvasToVault(mod.course_id)
+            syncCourseVaultMetadata(mod.course_id)
         }
         res.json({ success: true })
     } catch (err) {

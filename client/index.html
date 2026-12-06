@@ -19,14 +19,6 @@
               window.matchMedia &&
               window.matchMedia("(prefers-color-scheme: dark)").matches);
           document.documentElement.classList.toggle("dark", Boolean(isDark));
-          var preset =
-            localStorage.getItem("tutin-theme-preset") ||
-            (settings && typeof settings.themePreset === "string"
-              ? settings.themePreset
-              : "obsidian");
-          var valid = ["obsidian", "zinc", "neutral", "stone", "graphite", "classic"];
-          document.documentElement.dataset.themePreset =
-            valid.indexOf(preset) !== -1 ? preset : "obsidian";
         } catch (e) {}
       })();
     </script>

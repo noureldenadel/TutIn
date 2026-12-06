@@ -11,24 +11,31 @@ import {
   type AnalyticsRangePreference,
 } from "@/lib/app-settings";
 import { useCoursesList, type Course } from "@/lib/courses";
-import { formatDurationLabel, formatMinutesLabel } from "@/lib/format";
+import { formatDurationLabel, toLocalDateKey } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface AnalyticsDayRow {
   date: string;
   watch_time_seconds: number;
-  videos_watched: number;
-  videos_completed: number;
   sessions_count: number;
 }
 
-interface AnalyticsHistoryItem {
-  video: {
-    id: string;
-    duration?: number;
-    watchProgress?: number;
-    lastWatchedAt?: string | null;
-  };
+interface AnalyticsCourseWatchRow {
+  courseId: string;
+  seconds: number;
+}
+
+interface AnalyticsSummaryResponse {
+  days: AnalyticsDayRow[];
+  watchTimeByCourse: AnalyticsCourseWatchRow[];
+  completedTimestamps: string[];
+}
+
+interface DayActivity {
+  secs: number;
+  min: number;
+  sessions: number;
+  completed: number;
 }
 
 function Card({ className, children }: { className?: string; children: ReactNode }) {
@@ -73,18 +80,10 @@ function Metric({
   );
 }
 
-function toLocalDateKey(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-function Heatmap({ byDate }: { byDate: Map<string, { min: number; lessons: number }> }) {
+function Heatmap({ byDate }: { byDate: Map<string, DayActivity> }) {
   const [range, setRange] = useState<AnalyticsRangePreference>(
     () => readAppSettings().analyticsRange,
   );
-  const currentYear = new Date().getFullYear();
 
   useEffect(() => {
     const syncRange = () => {
@@ -101,15 +100,24 @@ function Heatmap({ byDate }: { byDate: Map<string, { min: number; lessons: numbe
     const start = new Date(end);
     start.setDate(end.getDate() - total + 1);
     start.setDate(start.getDate() - start.getDay());
-    const out: { key: string; date: Date; min: number; lessons: number }[] = [];
+    const out: {
+      key: string;
+      date: Date;
+      secs: number;
+      min: number;
+      sessions: number;
+      completed: number;
+    }[] = [];
     for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
       const key = toLocalDateKey(d);
       const entry = byDate.get(key);
       out.push({
         key,
         date: new Date(d),
+        secs: entry?.secs ?? 0,
         min: entry?.min ?? 0,
-        lessons: entry?.lessons ?? 0,
+        sessions: entry?.sessions ?? 0,
+        completed: entry?.completed ?? 0,
       });
     }
     return out;
@@ -118,8 +126,8 @@ function Heatmap({ byDate }: { byDate: Map<string, { min: number; lessons: numbe
   const weeks: (typeof days)[] = [];
   for (let i = 0; i < days.length; i += 7) weeks.push(days.slice(i, i + 7));
 
-  const level = (m: number) =>
-    m === 0
+  const level = (m: number, completed: number) =>
+    m === 0 && completed === 0
       ? "bg-secondary"
       : m < 30
         ? "bg-chart-4/25"
@@ -136,7 +144,7 @@ function Heatmap({ byDate }: { byDate: Map<string, { min: number; lessons: numbe
         <div className="flex rounded-lg bg-secondary/75 p-1 text-xs font-medium">
           {(
             [
-              ["1y", String(currentYear)],
+              ["1y", "Past Year"],
               ["3m", "Past 3 Months"],
             ] as const
           ).map(([k, l]) => (
@@ -161,27 +169,37 @@ function Heatmap({ byDate }: { byDate: Map<string, { min: number; lessons: numbe
         <div className="flex w-max gap-[3px]">
           {weeks.map((w, wi) => (
             <div key={wi} className="flex flex-col gap-[3px]">
-              {w.map((d) => (
-                <Tooltip key={d.key}>
-                  <TooltipTrigger asChild>
-                    <span
-                      className={cn(
-                        "block size-3 rounded-[2px] transition hover:ring-2 hover:ring-ring/40",
-                        level(d.min),
-                      )}
-                    />
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {d.date.toLocaleDateString("en-US", {
-                      month: "short",
-                      day: "numeric",
-                      year: "numeric",
-                    })}
-                    : {formatMinutesLabel(d.min)} • {d.lessons}{" "}
-                    {d.lessons === 1 ? "lesson" : "lessons"}
-                  </TooltipContent>
-                </Tooltip>
-              ))}
+              {w.map((d) => {
+                const activityParts = [
+                  d.secs > 0 ? formatDurationLabel(d.secs) : null,
+                  d.completed > 0
+                    ? `${d.completed} ${d.completed === 1 ? "lesson" : "lessons"}`
+                    : d.sessions > 0
+                      ? `${d.sessions} ${d.sessions === 1 ? "session" : "sessions"}`
+                      : null,
+                ].filter(Boolean);
+
+                return (
+                  <Tooltip key={d.key}>
+                    <TooltipTrigger asChild>
+                      <span
+                        className={cn(
+                          "block size-3 rounded-[2px] transition hover:ring-2 hover:ring-ring/40",
+                          level(d.min, d.completed),
+                        )}
+                      />
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {d.date.toLocaleDateString("en-US", {
+                        month: "short",
+                        day: "numeric",
+                        year: "numeric",
+                      })}
+                      : {activityParts.length > 0 ? activityParts.join(" • ") : "No activity"}
+                    </TooltipContent>
+                  </Tooltip>
+                );
+              })}
             </div>
           ))}
         </div>
@@ -189,7 +207,7 @@ function Heatmap({ byDate }: { byDate: Map<string, { min: number; lessons: numbe
       <div className="mt-4 flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
         Less{" "}
         {[0, 20, 50, 80, 120].map((m) => (
-          <span key={m} className={cn("size-3 rounded-[2px]", level(m))} />
+          <span key={m} className={cn("size-3 rounded-[2px]", level(m, 0))} />
         ))}{" "}
         More
       </div>
@@ -200,32 +218,29 @@ function Heatmap({ byDate }: { byDate: Map<string, { min: number; lessons: numbe
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 
 function Velocity({ weekdaySeconds }: { weekdaySeconds: number[] }) {
-  const hoursList = WEEKDAYS.map((label, idx) => {
-    const secs = weekdaySeconds[idx] ?? 0;
-    const hrs = Number((secs / 3600).toFixed(1));
-    return [label, hrs] as const;
-  });
-  const max = Math.max(...hoursList.map((v) => v[1]), 0.1);
-  const peak = Math.max(...hoursList.map((v) => v[1]));
+  const list = WEEKDAYS.map((label, idx) => [label, weekdaySeconds[idx] ?? 0] as const);
+  const peak = Math.max(...list.map((v) => v[1]), 0);
+  const max = Math.max(peak, 1);
 
   return (
     <Card>
       <h2 className="text-base font-semibold">Study velocity</h2>
-      <p className="mt-1 text-xs text-muted-foreground">Hours by weekday</p>
+      <p className="mt-1 text-xs text-muted-foreground">Total study time by weekday</p>
       <div className="mt-6 flex h-52 items-end gap-3">
-        {hoursList.map(([d, h]) => {
-          const pct = peak > 0 ? Math.max(h > 0 ? 8 : 3, (h / max) * 80) : 3;
+        {list.map(([d, secs]) => {
+          const pct = peak > 0 ? Math.max(secs > 0 ? 8 : 3, (secs / max) * 80) : 3;
+          const label = formatDurationLabel(secs);
           return (
             <Tooltip key={d}>
               <TooltipTrigger asChild>
                 <div className="group flex h-full flex-1 flex-col items-center justify-end gap-2">
                   <span className="text-[11px] font-semibold text-muted-foreground opacity-0 transition group-hover:opacity-100">
-                    {h}h
+                    {label}
                   </span>
                   <div
                     className={cn(
                       "w-full max-w-10 rounded-t transition-all",
-                      peak > 0 && h === peak
+                      peak > 0 && secs === peak
                         ? "bg-chart-2 shadow-xs group-hover:opacity-90"
                         : "bg-secondary hover:bg-foreground/30",
                     )}
@@ -235,7 +250,7 @@ function Velocity({ weekdaySeconds }: { weekdaySeconds: number[] }) {
                 </div>
               </TooltipTrigger>
               <TooltipContent>
-                {d}: {h} {h === 1 ? "hour" : "hours"}
+                {d}: {label}
               </TooltipContent>
             </Tooltip>
           );
@@ -260,17 +275,27 @@ const CHART_CLASSES = [
   "stroke-chart-4 bg-chart-4",
 ] as const;
 
-function LearningFocus({ courses }: { courses: Course[] }) {
-  const fields = useMemo<TagFocus[]>(() => {
-    if (courses.length === 0) return [];
+function LearningFocus({
+  courses,
+  watchTimeByCourse,
+}: {
+  courses: Course[];
+  watchTimeByCourse: Map<string, number>;
+}) {
+  const { fields, mode } = useMemo<{
+    fields: TagFocus[];
+    mode: "watchTime" | "library";
+  }>(() => {
+    if (courses.length === 0) return { fields: [], mode: "library" };
 
+    const hasWatchTime = courses.some((c) => (watchTimeByCourse.get(c.id) ?? 0) > 0);
+    const activeMode: "watchTime" | "library" = hasWatchTime ? "watchTime" : "library";
     const tagStats = new Map<string, { weight: number; courseTitles: string[] }>();
 
     for (const c of courses) {
-      const weight =
-        c.totalDuration > 0
-          ? Math.max(1, Math.round(c.totalDuration * ((c.completionPercentage || 25) / 100)))
-          : Math.max(1, c.completedVideos || c.totalVideos || 1);
+      const weight = hasWatchTime ? (watchTimeByCourse.get(c.id) ?? 0) : 1;
+      if (weight <= 0) continue;
+
       const tags = (c.tags ?? []).map((t) => t.trim()).filter(Boolean);
       const keys = tags.length > 0 ? tags : ["Untagged"];
 
@@ -288,6 +313,8 @@ function LearningFocus({ courses }: { courses: Course[] }) {
       }
     }
 
+    if (tagStats.size === 0) return { fields: [], mode: activeMode };
+
     const sorted = Array.from(tagStats.entries()).sort((a, b) => b[1].weight - a[1].weight);
     const top = sorted.slice(0, 4);
     const rest = sorted.slice(4);
@@ -303,32 +330,42 @@ function LearningFocus({ courses }: { courses: Course[] }) {
     }
 
     const total = top.reduce((acc, [, v]) => acc + v.weight, 0) || 1;
-    const rawItems = top.map(([label, data], idx) => ({
+    const exactPcts = top.map(([, v]) => (v.weight / total) * 100);
+    const floors = exactPcts.map((p) => Math.floor(p));
+    const remainder = 100 - floors.reduce((a, b) => a + b, 0);
+    const byFrac = exactPcts
+      .map((p, idx) => ({ idx, frac: p - (floors[idx] ?? 0) }))
+      .sort((a, b) => b.frac - a.frac);
+    for (let i = 0; i < remainder && i < byFrac.length; i++) {
+      const target = byFrac[i];
+      if (target) floors[target.idx] = (floors[target.idx] ?? 0) + 1;
+    }
+
+    const items = top.map(([label, data], idx) => ({
       label,
       shortLabel: label.length > 14 ? `${label.slice(0, 12)}…` : label,
       meta: data.courseTitles.join(" · "),
-      pct: Math.round((data.weight / total) * 100),
+      pct: floors[idx] ?? 0,
       cls: CHART_CLASSES[idx] ?? "stroke-foreground/40 bg-foreground/40",
     }));
 
-    const sum = rawItems.reduce((acc, item) => acc + item.pct, 0);
-    if (rawItems[0] && sum !== 100) {
-      rawItems[0].pct = Math.max(0, rawItems[0].pct + (100 - sum));
-    }
-
-    return rawItems;
-  }, [courses]);
+    return { fields: items, mode: activeMode };
+  }, [courses, watchTimeByCourse]);
 
   const r = 52;
   const c = 2 * Math.PI * r;
   let offset = 0;
   const topField = fields[0] ?? { pct: 0, shortLabel: "Tags" };
+  const nonZeroCount = fields.filter((u) => u.pct > 0).length;
+  const gap = nonZeroCount > 1 ? 2 : 0;
 
   return (
     <Card>
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-base font-semibold">Learning focus</h2>
-        <span className="shrink-0 text-xs text-muted-foreground">Based on tags</span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {mode === "watchTime" ? "Watch time by tag" : "Courses by tag"}
+        </span>
       </div>
 
       {fields.length === 0 ? (
@@ -341,19 +378,20 @@ function LearningFocus({ courses }: { courses: Course[] }) {
             <svg viewBox="0 0 128 128" className="size-full -rotate-90">
               {fields.map((u) => {
                 const len = (u.pct / 100) * c;
-                const el = (
-                  <circle
-                    key={u.label}
-                    cx="64"
-                    cy="64"
-                    r={r}
-                    fill="none"
-                    strokeWidth="16"
-                    className={u.cls.split(" ")[0]}
-                    strokeDasharray={`${Math.max(0, len - 2)} ${c - len + 2}`}
-                    strokeDashoffset={-offset}
-                  />
-                );
+                const el =
+                  u.pct > 0 ? (
+                    <circle
+                      key={u.label}
+                      cx="64"
+                      cy="64"
+                      r={r}
+                      fill="none"
+                      strokeWidth="16"
+                      className={u.cls.split(" ")[0]}
+                      strokeDasharray={`${Math.max(0, len - gap)} ${c - len + gap}`}
+                      strokeDashoffset={-offset}
+                    />
+                  ) : null;
                 offset += len;
                 return el;
               })}
@@ -387,26 +425,41 @@ function LearningFocus({ courses }: { courses: Course[] }) {
   );
 }
 
+const EMPTY_SUMMARY: AnalyticsSummaryResponse = {
+  days: [],
+  watchTimeByCourse: [],
+  completedTimestamps: [],
+};
+
 export function AnalyticsDashboard() {
   const { courses, isLoading: coursesLoading } = useCoursesList();
-  const [analyticsRows, setAnalyticsRows] = useState<AnalyticsDayRow[]>([]);
-  const [historyItems, setHistoryItems] = useState<AnalyticsHistoryItem[]>([]);
+  const [summary, setSummary] = useState<AnalyticsSummaryResponse>(EMPTY_SUMMARY);
   const [totalNotes, setTotalNotes] = useState<number>(0);
+  const [coursesWithNotes, setCoursesWithNotes] = useState<number>(0);
   const [dataLoading, setDataLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const [rows, hist, notesStats] = await Promise.all([
-          apiJson<AnalyticsDayRow[]>("/api/analytics").catch(() => []),
-          apiJson<AnalyticsHistoryItem[]>("/api/analytics/history?limit=200").catch(() => []),
-          apiJson<{ totalNotes?: number }>("/api/notes/stats").catch(() => ({ totalNotes: 0 })),
+        const [summaryRes, notesStats] = await Promise.all([
+          apiJson<AnalyticsSummaryResponse>("/api/analytics/summary").catch(() => EMPTY_SUMMARY),
+          apiJson<{ totalNotes?: number; coursesWithNotes?: number }>("/api/notes/stats").catch(
+            () => ({ totalNotes: 0, coursesWithNotes: 0 }),
+          ),
         ]);
         if (cancelled) return;
-        setAnalyticsRows(Array.isArray(rows) ? rows : []);
-        setHistoryItems(Array.isArray(hist) ? hist : []);
+        setSummary({
+          days: Array.isArray(summaryRes?.days) ? summaryRes.days : [],
+          watchTimeByCourse: Array.isArray(summaryRes?.watchTimeByCourse)
+            ? summaryRes.watchTimeByCourse
+            : [],
+          completedTimestamps: Array.isArray(summaryRes?.completedTimestamps)
+            ? summaryRes.completedTimestamps
+            : [],
+        });
         setTotalNotes(Number(notesStats?.totalNotes) || 0);
+        setCoursesWithNotes(Number(notesStats?.coursesWithNotes) || 0);
       } finally {
         if (!cancelled) setDataLoading(false);
       }
@@ -417,7 +470,7 @@ export function AnalyticsDashboard() {
   }, []);
 
   const computed = useMemo(() => {
-    const byDate = new Map<string, { min: number; lessons: number }>();
+    const byDate = new Map<string, DayActivity>();
     const weekdaySeconds = [0, 0, 0, 0, 0, 0, 0]; // Mon..Sun
     let totalWatchSeconds = 0;
     let weekWatchSeconds = 0;
@@ -427,55 +480,54 @@ export function AnalyticsDashboard() {
     const weekAgo = new Date(now);
     weekAgo.setDate(weekAgo.getDate() - 6);
 
-    for (const row of analyticsRows) {
-      const secs = Number(row.watch_time_seconds) || 0;
-      const lessonsCount = Number(row.videos_completed) || Number(row.sessions_count) || 0;
+    for (const row of summary.days) {
+      const secs = Math.max(0, Number(row.watch_time_seconds) || 0);
+      const sessions = Math.max(0, Number(row.sessions_count) || 0);
       totalWatchSeconds += secs;
 
       if (row.date) {
         const parsed = new Date(`${row.date}T00:00:00`);
         if (!Number.isNaN(parsed.getTime())) {
-          if (parsed >= weekAgo) weekWatchSeconds += secs;
+          if (parsed >= weekAgo && parsed <= now) weekWatchSeconds += secs;
           const jsDay = parsed.getDay(); // 0=Sun..6=Sat
           const monIdx = jsDay === 0 ? 6 : jsDay - 1;
           weekdaySeconds[monIdx] = (weekdaySeconds[monIdx] ?? 0) + secs;
         }
+        const prev = byDate.get(row.date);
+        const totalDaySecs = (prev?.secs ?? 0) + secs;
         byDate.set(row.date, {
-          min: Math.round(secs / 60),
-          lessons: lessonsCount,
+          secs: totalDaySecs,
+          min: Math.round(totalDaySecs / 60),
+          sessions: (prev?.sessions ?? 0) + sessions,
+          completed: prev?.completed ?? 0,
         });
       }
     }
 
-    // Also include activity days from video watch history so heatmap/streak stay accurate
-    for (const item of historyItems) {
-      const ts = item.video?.lastWatchedAt;
-      if (!ts) continue;
+    for (const ts of summary.completedTimestamps) {
       const d = new Date(ts);
       if (Number.isNaN(d.getTime())) continue;
-      d.setHours(0, 0, 0, 0);
       const key = toLocalDateKey(d);
-      const estimatedSecs = Math.round(
-        (item.video.duration || 0) * (item.video.watchProgress || 0),
-      );
-      const existing = byDate.get(key);
-      if (!existing) {
-        byDate.set(key, { min: Math.max(1, Math.round(estimatedSecs / 60)), lessons: 1 });
+      const prev = byDate.get(key);
+      if (prev) {
+        prev.completed += 1;
+      } else {
+        byDate.set(key, { secs: 0, min: 0, sessions: 0, completed: 1 });
       }
     }
 
-    // Fallback watch time from video progress if no analytics sessions recorded yet
-    if (totalWatchSeconds === 0 && historyItems.length > 0) {
-      totalWatchSeconds = historyItems.reduce(
-        (sum, item) =>
-          sum + Math.round((item.video.duration || 0) * (item.video.watchProgress || 0)),
-        0,
-      );
+    const watchTimeByCourse = new Map<string, number>();
+    for (const entry of summary.watchTimeByCourse) {
+      if (!entry.courseId) continue;
+      const secs = Math.max(0, Number(entry.seconds) || 0);
+      if (secs > 0) {
+        watchTimeByCourse.set(entry.courseId, (watchTimeByCourse.get(entry.courseId) ?? 0) + secs);
+      }
     }
 
     // Current & best consecutive-day streaks
     const activeDates = Array.from(byDate.entries())
-      .filter(([, v]) => v.min > 0 || v.lessons > 0)
+      .filter(([, v]) => v.secs > 0 || v.completed > 0)
       .map(([k]) => k)
       .sort();
     const activeSet = new Set(activeDates);
@@ -505,7 +557,7 @@ export function AnalyticsDashboard() {
     }
 
     const completedCourses = courses.filter(
-      (c) => c.completionPercentage === 100 || c.progress === 100,
+      (c) => c.completionPercentage >= 100 || c.progress >= 100,
     ).length;
     const completionPct =
       courses.length > 0 ? Math.round((completedCourses / courses.length) * 100) : 0;
@@ -513,6 +565,7 @@ export function AnalyticsDashboard() {
     return {
       byDate,
       weekdaySeconds,
+      watchTimeByCourse,
       totalWatchSeconds,
       weekWatchSeconds,
       currentStreak,
@@ -520,7 +573,7 @@ export function AnalyticsDashboard() {
       completedCourses,
       completionPct,
     };
-  }, [analyticsRows, historyItems, courses]);
+  }, [summary, courses]);
 
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 pb-8 pt-4 sm:px-8 sm:pb-12 sm:pt-8 lg:px-10">
@@ -541,7 +594,7 @@ export function AnalyticsDashboard() {
               value={formatDurationLabel(computed.totalWatchSeconds)}
             >
               <span className="rounded bg-chart-4/10 px-2 py-1 font-semibold text-chart-4">
-                +{Number((computed.weekWatchSeconds / 3600).toFixed(1))}h this week
+                +{formatDurationLabel(computed.weekWatchSeconds)} last 7 days
               </span>
             </Metric>
             <Metric
@@ -569,13 +622,13 @@ export function AnalyticsDashboard() {
               label="Notes"
               value={String(totalNotes)}
             >
-              Across {courses.length} {courses.length === 1 ? "course" : "courses"}
+              Across {coursesWithNotes} {coursesWithNotes === 1 ? "course" : "courses"}
             </Metric>
           </div>
           <Heatmap byDate={computed.byDate} />
           <div className="grid gap-6 lg:grid-cols-2">
             <Velocity weekdaySeconds={computed.weekdaySeconds} />
-            <LearningFocus courses={courses} />
+            <LearningFocus courses={courses} watchTimeByCourse={computed.watchTimeByCourse} />
           </div>
         </div>
       )}
