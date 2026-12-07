@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Plus } from "lucide-react";
-import { toast } from "sonner";
+import { Check, Copy } from "lucide-react";
 
+import { useTranscriptCopy } from "@/components/player/use-transcript-copy";
 import { Button } from "@/components/ui/button";
 import {
   selectTabTranscriptTrack,
@@ -17,7 +17,6 @@ interface SidePanelTranscriptTabProps {
   tabId: number | null;
   transcriptState: TranscriptBridgeState | null;
   videoState: VideoPlayerState | null;
-  onAddCueToNote: (cue: TranscriptCueItem) => void;
   isVisible: boolean;
 }
 
@@ -36,22 +35,11 @@ export function SidePanelTranscriptTab({
   tabId,
   transcriptState,
   videoState,
-  onAddCueToNote,
   isVisible,
 }: SidePanelTranscriptTabProps) {
   const [autoScroll, setAutoScroll] = useState(true);
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const activeCueRef = useRef<HTMLDivElement>(null);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+  const listRef = useRef<HTMLOListElement>(null);
+  const activeCueRef = useRef<HTMLLIElement>(null);
 
   const tracks = useMemo(() => transcriptState?.tracks ?? [], [transcriptState]);
   const selectedTrack = useMemo(() => {
@@ -66,15 +54,25 @@ export function SidePanelTranscriptTab({
   const cues = useMemo(() => selectedTrack?.cues ?? [], [selectedTrack]);
   const currentTime = videoState?.currentTime ?? 0;
 
+  const {
+    activeCopyRange,
+    activeCopyEndIdx,
+    copiedIdx,
+    isCopyDragging,
+    isCopyDraggingRef,
+    startCopyDrag,
+    copySingleCue,
+  } = useTranscriptCopy(cues, listRef, isVisible);
+
   const activeIndex = useMemo(() => findActiveCueIndex(cues, currentTime), [cues, currentTime]);
 
   useEffect(() => {
-    if (!isVisible || !autoScroll || activeIndex < 0) return;
+    if (!isVisible || !autoScroll || activeIndex < 0 || isCopyDraggingRef.current) return;
     activeCueRef.current?.scrollIntoView({
       block: "nearest",
       behavior: "smooth",
     });
-  }, [activeIndex, autoScroll, isVisible]);
+  }, [activeIndex, autoScroll, isCopyDraggingRef, isVisible]);
 
   const handleTrackSelect = async (trackId: string) => {
     if (!tabId) return;
@@ -85,17 +83,6 @@ export function SidePanelTranscriptTab({
     if (!tabId) return;
     setAutoScroll(true);
     await seekTabVideo(tabId, cue.start, false);
-  };
-
-  const handleCopyCue = async (cue: TranscriptCueItem, idx: number) => {
-    try {
-      await navigator.clipboard.writeText(cue.text);
-      setCopiedIdx(idx);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedIdx(null), 1500);
-    } catch {
-      toast.error("Failed to copy text");
-    }
   };
 
   if (tracks.length === 0) {
@@ -137,78 +124,128 @@ export function SidePanelTranscriptTab({
         </div>
       </div>
 
-      <div
-        ref={listRef}
-        onWheel={() => {
-          if (autoScroll) setAutoScroll(false);
-        }}
-        className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-2.5 custom-scrollbar-sm"
-      >
-        {cues.length === 0 ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">Loading captions…</div>
-        ) : (
-          cues.map((cue, index) => {
+      {cues.length === 0 ? (
+        <div className="flex-1 py-10 text-center text-xs text-muted-foreground">
+          Loading captions…
+        </div>
+      ) : (
+        <ol
+          ref={listRef}
+          onWheel={() => {
+            if (autoScroll) setAutoScroll(false);
+          }}
+          className={cn(
+            "relative min-h-0 flex-1 overflow-y-auto px-3 py-2.5 custom-scrollbar-sm",
+            isCopyDragging ? "select-none" : "select-text",
+          )}
+        >
+          {cues.map((cue, index) => {
             const isActive = index === activeIndex;
-            const isCopied = copiedIdx === index;
+            const isInCopyRange =
+              activeCopyRange !== null &&
+              index >= activeCopyRange.start &&
+              index <= activeCopyRange.end;
+            const isRangeStart = activeCopyRange !== null && index === activeCopyRange.start;
+            const isRangeEnd = activeCopyRange !== null && index === activeCopyRange.end;
+            const isCopyHead = activeCopyEndIdx === index;
+            const isJustCopied = !isCopyDragging && copiedIdx === index;
+
             return (
-              <div
+              <li
                 key={`${cue.start}-${index}`}
+                data-cue-idx={index}
                 ref={isActive ? activeCueRef : undefined}
-                onClick={() => void handleCueSeek(cue)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    void handleCueSeek(cue);
-                  }
-                }}
-                className={cn(
-                  "group flex cursor-pointer items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
-                  isActive
-                    ? "bg-primary-soft text-foreground"
-                    : "hover:bg-secondary/75 text-foreground/90",
-                )}
+                className="group relative py-0.5"
               >
                 <span
+                  aria-hidden="true"
                   className={cn(
-                    "mt-0.5 shrink-0 font-mono text-[11px] font-medium tabular-nums",
-                    isActive ? "text-primary" : "text-muted-foreground",
+                    "pointer-events-none absolute inset-x-0 transition-colors duration-200",
+                    isInCopyRange
+                      ? cn(
+                          "bg-primary/15 border-primary/30",
+                          isRangeStart && isRangeEnd && "inset-y-0.5 rounded-lg border",
+                          isRangeStart &&
+                            !isRangeEnd &&
+                            "top-0.5 bottom-0 rounded-t-lg border-x border-t",
+                          !isRangeStart &&
+                            isRangeEnd &&
+                            "top-0 bottom-0.5 rounded-b-lg border-x border-b",
+                          !isRangeStart && !isRangeEnd && "inset-y-0 rounded-none border-x",
+                        )
+                      : isActive
+                        ? "inset-y-0.5 rounded-lg bg-primary-soft"
+                        : cn(
+                            "inset-y-0.5 rounded-lg",
+                            !isCopyDragging && "group-hover:bg-secondary/60",
+                          ),
                   )}
-                >
-                  {formatTimestamp(cue.start)}
-                </span>
-
-                <p className="min-w-0 flex-1 text-xs leading-relaxed break-words">{cue.text}</p>
+                />
 
                 <div
-                  className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
-                  onClick={(e) => e.stopPropagation()}
+                  onClick={() => {
+                    if (window.getSelection()?.toString()) return;
+                    void handleCueSeek(cue);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void handleCueSeek(cue);
+                    }
+                  }}
+                  className="relative flex w-full cursor-pointer gap-2.5 ps-3 pe-7 py-2.5 text-start"
                 >
-                  <button
-                    type="button"
-                    title="Copy line"
-                    aria-label="Copy line"
-                    onClick={() => void handleCopyCue(cue, index)}
-                    className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                  <span
+                    dir="ltr"
+                    className={cn(
+                      "mt-0.5 h-fit shrink-0 rounded bg-secondary px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-muted-foreground",
+                      isActive && "bg-primary text-primary-foreground",
+                    )}
                   >
-                    {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    title="Add to note"
-                    aria-label="Add to note"
-                    onClick={() => onAddCueToNote(cue)}
-                    className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                    {formatTimestamp(cue.start)}
+                  </span>
+
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground break-words",
+                      (isActive || isInCopyRange) && "text-foreground",
+                    )}
                   >
-                    <Plus className="size-3.5" />
-                  </button>
+                    {cue.text}
+                  </span>
                 </div>
-              </div>
+
+                <button
+                  type="button"
+                  aria-label="Copy transcript line"
+                  title="Copy or drag to select"
+                  onPointerDown={(e) => startCopyDrag(index, e)}
+                  onKeyDown={(e) => {
+                    if (e.key === " " || e.key === "Enter") {
+                      e.preventDefault();
+                      copySingleCue(index);
+                    }
+                  }}
+                  className={cn(
+                    "absolute bottom-2 end-2 z-10 flex size-5 cursor-pointer touch-none items-center justify-center rounded-sm transition-opacity duration-150 focus-visible:opacity-100 focus-visible:outline-none",
+                    isCopyDragging
+                      ? isCopyHead
+                        ? "text-primary opacity-100"
+                        : "pointer-events-none opacity-0"
+                      : isJustCopied
+                        ? "text-chart-4 opacity-100"
+                        : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 [@media(hover:none)]:opacity-100",
+                  )}
+                >
+                  {isJustCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                </button>
+              </li>
             );
-          })
-        )}
-      </div>
+          })}
+        </ol>
+      )}
     </div>
   );
 }

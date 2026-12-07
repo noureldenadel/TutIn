@@ -38,10 +38,52 @@ export interface PendingScreenshotPayload {
   token: number;
 }
 
-export interface PendingCuePayload {
-  start: number;
-  text: string;
-  token: number;
+interface ExtNoteDraft {
+  mode: "add" | "edit";
+  editingNoteId: string | null;
+  content: string;
+  selectedSectionId: string | null;
+}
+
+const EXT_NOTE_DRAFTS_KEY = "tutin_ext_note_drafts_v1";
+
+function readExtNoteDraft(courseId: string): ExtNoteDraft | null {
+  if (!courseId || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(EXT_NOTE_DRAFTS_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    const entry = map?.[courseId];
+    if (!entry || typeof entry !== "object") return null;
+    const obj = entry as Record<string, unknown>;
+    if (obj["mode"] !== "add" && obj["mode"] !== "edit") return null;
+    return {
+      mode: obj["mode"],
+      editingNoteId: typeof obj["editingNoteId"] === "string" ? obj["editingNoteId"] : null,
+      content: typeof obj["content"] === "string" ? obj["content"] : "",
+      selectedSectionId:
+        typeof obj["selectedSectionId"] === "string" ? obj["selectedSectionId"] : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeExtNoteDraft(courseId: string, draft: ExtNoteDraft | null): void {
+  if (!courseId || typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(EXT_NOTE_DRAFTS_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, ExtNoteDraft>) : {};
+    if (!draft) {
+      if (!(courseId in map)) return;
+      delete map[courseId];
+    } else {
+      map[courseId] = draft;
+    }
+    window.localStorage.setItem(EXT_NOTE_DRAFTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota/serialization errors
+  }
 }
 
 interface SidePanelNotesTabProps {
@@ -52,8 +94,6 @@ interface SidePanelNotesTabProps {
   settings: ExtensionSettingsState;
   pendingScreenshot: PendingScreenshotPayload | null;
   onClearPendingScreenshot: () => void;
-  pendingCue: PendingCuePayload | null;
-  onClearPendingCue: () => void;
 }
 
 function escapeHtmlText(text: string): string {
@@ -97,8 +137,6 @@ export function SidePanelNotesTab({
   settings,
   pendingScreenshot,
   onClearPendingScreenshot,
-  pendingCue,
-  onClearPendingCue,
 }: SidePanelNotesTabProps) {
   const [lessons, setLessons] = useState<CourseLessonItem[]>([]);
   const [notes, setNotes] = useState<NoteItem[]>([]);
@@ -119,7 +157,7 @@ export function SidePanelNotesTab({
   const smartResumeTimerRef = useRef<number | null>(null);
   const smartPauseHeldRef = useRef(false);
   const processedScreenshotTokenRef = useRef<number>(0);
-  const processedCueTokenRef = useRef<number>(0);
+  const draftHydratedCourseRef = useRef<string | null>(null);
   const noteContentRef = useRef(noteContent);
   noteContentRef.current = noteContent;
 
@@ -168,6 +206,8 @@ export function SidePanelNotesTab({
     },
     [tabId],
   );
+  const cancelSmartTimersRef = useRef(cancelSmartTimers);
+  cancelSmartTimersRef.current = cancelSmartTimers;
 
   useEffect(() => {
     return () => {
@@ -181,13 +221,24 @@ export function SidePanelNotesTab({
   useEffect(() => {
     let active = true;
     setLoading(true);
-    setSelectedSectionId(null);
     setSectionMenuOpen(false);
     setNewSectionTitle("");
-    setShowAddNote(false);
-    setEditingNoteId(null);
-    setNoteContent("");
-    cancelSmartTimers(false);
+    cancelSmartTimersRef.current(false);
+
+    const savedDraft = readExtNoteDraft(course.id);
+    if (savedDraft) {
+      setSelectedSectionId(savedDraft.selectedSectionId);
+      setShowAddNote(savedDraft.mode === "add");
+      setEditingNoteId(savedDraft.mode === "edit" ? savedDraft.editingNoteId : null);
+      setNoteContent(savedDraft.content);
+      setEditorKey((k) => k + 1);
+    } else {
+      setSelectedSectionId(null);
+      setShowAddNote(false);
+      setEditingNoteId(null);
+      setNoteContent("");
+    }
+    draftHydratedCourseRef.current = course.id;
 
     const load = async () => {
       try {
@@ -215,7 +266,28 @@ export function SidePanelNotesTab({
       active = false;
       unsub();
     };
-  }, [cancelSmartTimers, course.id]);
+  }, [course.id]);
+
+  useEffect(() => {
+    if (draftHydratedCourseRef.current !== course.id) return;
+    if (showAddNote && !editingNoteId) {
+      writeExtNoteDraft(course.id, {
+        mode: "add",
+        editingNoteId: null,
+        content: noteContent,
+        selectedSectionId,
+      });
+    } else if (editingNoteId) {
+      writeExtNoteDraft(course.id, {
+        mode: "edit",
+        editingNoteId,
+        content: noteContent,
+        selectedSectionId,
+      });
+    } else {
+      writeExtNoteDraft(course.id, null);
+    }
+  }, [course.id, editingNoteId, noteContent, selectedSectionId, showAddNote]);
 
   const ensureSectionId = useCallback(
     async (opts: { sectionKey?: string; title: string; url?: string }): Promise<string> => {
@@ -333,18 +405,6 @@ export function SidePanelNotesTab({
     };
   }, [course.id, onClearPendingScreenshot, openComposerWithAddition, pendingScreenshot]);
 
-  // Handle incoming transcript cue ("Add to note")
-  useEffect(() => {
-    if (!pendingCue || pendingCue.token === processedCueTokenRef.current) {
-      return;
-    }
-    processedCueTokenRef.current = pendingCue.token;
-    const escaped = escapeHtmlText(pendingCue.text);
-    const quoteHtml = `<blockquote><p>${escaped}</p></blockquote><p></p>`;
-    openComposerWithAddition(quoteHtml);
-    onClearPendingCue();
-  }, [onClearPendingCue, openComposerWithAddition, pendingCue]);
-
   const handleOpenAddComposer = () => {
     if (showAddNote && !editingNoteId) return;
     cancelSmartTimers(false);
@@ -359,6 +419,7 @@ export function SidePanelNotesTab({
     setShowAddNote(false);
     setEditingNoteId(null);
     setNoteContent("");
+    writeExtNoteDraft(course.id, null);
   };
 
   const handleSaveNewNote = async () => {
@@ -397,6 +458,7 @@ export function SidePanelNotesTab({
       cancelSmartTimers(true);
       setShowAddNote(false);
       setNoteContent("");
+      writeExtNoteDraft(course.id, null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save note");
     } finally {
@@ -415,6 +477,7 @@ export function SidePanelNotesTab({
     cancelSmartTimers(true);
     setEditingNoteId(null);
     setNoteContent("");
+    writeExtNoteDraft(course.id, null);
   };
 
   const sortedNotes = useMemo(() => {

@@ -28,7 +28,6 @@ import {
   type ActiveTabMetadata,
   type ExtensionSettingsState,
   type TranscriptBridgeState,
-  type TranscriptCueItem,
   type VideoPlayerState,
 } from "@/extension/bridge";
 import {
@@ -36,11 +35,7 @@ import {
   deriveCanonicalCourseUrl,
   matchCourseForUrl,
 } from "@/extension/course-matcher";
-import {
-  SidePanelNotesTab,
-  type PendingCuePayload,
-  type PendingScreenshotPayload,
-} from "@/extension/sidepanel-notes-tab";
+import { SidePanelNotesTab, type PendingScreenshotPayload } from "@/extension/sidepanel-notes-tab";
 import { SidePanelTranscriptTab } from "@/extension/sidepanel-transcript-tab";
 import { apiRequest } from "@/lib/api";
 import { createCourse, generateId, mapApiCourse, type Course } from "@/lib/courses";
@@ -127,7 +122,6 @@ export function SidePanelApp() {
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [pendingScreenshot, setPendingScreenshot] = useState<PendingScreenshotPayload | null>(null);
-  const [pendingCue, setPendingCue] = useState<PendingCuePayload | null>(null);
 
   const portRef = useRef<ChromeExtensionApi.Port | null>(null);
   const activeTabIdRef = useRef<number | null>(null);
@@ -418,16 +412,6 @@ export function SidePanelApp() {
     } finally {
       setCreatingCourse(false);
     }
-  };
-
-  const handleAddCueToNote = (cue: TranscriptCueItem) => {
-    tokenCounterRef.current += 1;
-    setPendingCue({
-      start: cue.start,
-      text: cue.text,
-      token: tokenCounterRef.current,
-    });
-    setActiveTab("notes");
   };
 
   return (
@@ -824,8 +808,6 @@ export function SidePanelApp() {
               settings={settings}
               pendingScreenshot={pendingScreenshot}
               onClearPendingScreenshot={() => setPendingScreenshot(null)}
-              pendingCue={pendingCue}
-              onClearPendingCue={() => setPendingCue(null)}
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -864,7 +846,6 @@ export function SidePanelApp() {
             tabId={tabMeta.tabId}
             transcriptState={transcriptState}
             videoState={videoState}
-            onAddCueToNote={handleAddCueToNote}
             isVisible={activeTab === "transcript"}
           />
         </div>
