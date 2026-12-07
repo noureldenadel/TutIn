@@ -84,6 +84,7 @@ export interface CourseCanvasState {
   edges: CanvasEdge[];
   strokes: CanvasStroke[];
   dismissedNoteIds: string[];
+  dismissedEdgeIds: string[];
   viewport: CanvasViewport;
   lastSyncRevision: number;
   updatedAt: number;
@@ -277,6 +278,7 @@ export function createEmptyCanvasState(courseId: string): CourseCanvasState {
     edges: [],
     strokes: [],
     dismissedNoteIds: [],
+    dismissedEdgeIds: [],
     viewport: { x: 40, y: 30, zoom: 1 },
     lastSyncRevision: 0,
     updatedAt: Date.now(),
@@ -305,6 +307,9 @@ export function normalizeLegacyCanvasPayload(
       strokes: Array.isArray(obj["strokes"]) ? (obj["strokes"] as CanvasStroke[]) : [],
       dismissedNoteIds: Array.isArray(obj["dismissedNoteIds"])
         ? (obj["dismissedNoteIds"] as string[])
+        : [],
+      dismissedEdgeIds: Array.isArray(obj["dismissedEdgeIds"])
+        ? (obj["dismissedEdgeIds"] as string[])
         : [],
       viewport: normalizeViewport(obj["viewport"]),
       lastSyncRevision: Number(obj["lastSyncRevision"]) || 0,
@@ -406,6 +411,7 @@ export function normalizeLegacyCanvasPayload(
     edges,
     strokes: [],
     dismissedNoteIds: [],
+    dismissedEdgeIds: [],
     viewport: normalizeViewport(obj["viewport"]),
     lastSyncRevision: 0,
     updatedAt: now,
@@ -847,7 +853,8 @@ export function layoutCardsInArtboard(
           const tb = b.timestamp ?? 0;
           if (ta !== tb) return ta - tb;
         }
-        return a.createdAt - b.createdAt;
+        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+        return a.id.localeCompare(b.id);
       });
     const autoSet = new Set(autoVideoCards);
     const extras = inGroup
@@ -1074,7 +1081,6 @@ export function buildAutoChronoEdgesForGroup(
   cards: CanvasCard[],
   isExternalCourse = false,
 ): CanvasEdge[] {
-  if (isExternalCourse) return [];
   if (group.type !== "video-artboard" || group.lessonIdx === undefined) return [];
   const eligible = cards
     .filter(
@@ -1085,10 +1091,13 @@ export function buildAutoChronoEdgesForGroup(
         c.membershipState === "auto",
     )
     .sort((a, b) => {
-      const ta = a.timestamp ?? 0;
-      const tb = b.timestamp ?? 0;
-      if (ta !== tb) return ta - tb;
-      return a.createdAt - b.createdAt;
+      if (!isExternalCourse) {
+        const ta = a.timestamp ?? 0;
+        const tb = b.timestamp ?? 0;
+        if (ta !== tb) return ta - tb;
+      }
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      return a.id.localeCompare(b.id);
     });
 
   const result: CanvasEdge[] = [];
@@ -1096,24 +1105,27 @@ export function buildAutoChronoEdgesForGroup(
     const from = eligible[i]!;
     const to = eligible[i + 1]!;
 
-    // Skip long backward-diagonal column-wrap or row-wrap jumps so arrows never slash across cards.
     const isColumnWrapJump = to.x > from.x + from.width - 12 && to.y < from.y - 40;
     const isRowWrapJump = to.y > from.y + from.height - 12 && to.x < from.x - 40;
-    if (isColumnWrapJump || isRowWrapJump) continue;
-
     const sameColumnBelow = Math.abs(from.x - to.x) <= 48 && to.y >= from.y + from.height - 12;
     const sameRowRight = Math.abs(from.y - to.y) <= 48 && to.x >= from.x + from.width - 12;
+
+    const anchorSides = isColumnWrapJump
+      ? { fromSide: "right" as const, toSide: "left" as const }
+      : isRowWrapJump
+        ? { fromSide: "bottom" as const, toSide: "top" as const }
+        : sameColumnBelow
+          ? { fromSide: "bottom" as const, toSide: "top" as const }
+          : sameRowRight
+            ? { fromSide: "right" as const, toSide: "left" as const }
+            : {};
 
     result.push({
       id: `chrono-${group.id}-${from.id}-${to.id}`,
       edgeKind: "auto-chrono",
       fromId: from.id,
       toId: to.id,
-      ...(sameColumnBelow
-        ? { fromSide: "bottom" as const, toSide: "top" as const }
-        : sameRowRight
-          ? { fromSide: "right" as const, toSide: "left" as const }
-          : {}),
+      ...anchorSides,
       style: "dashed",
       createdAt: from.createdAt,
     });
@@ -1126,16 +1138,39 @@ export function rebuildAllAutoChronoEdges(
   cards: CanvasCard[],
   existingEdges: CanvasEdge[],
   isExternalCourse = false,
+  dismissedEdgeIds: readonly string[] = [],
 ): CanvasEdge[] {
   const validCardIds = new Set(cards.map((c) => c.id));
   const manualEdges = existingEdges.filter(
     (e) => e.edgeKind === "manual" && validCardIds.has(e.fromId) && validCardIds.has(e.toId),
   );
-  if (isExternalCourse) return manualEdges;
-  const autoEdges = groups.flatMap((group) =>
-    buildAutoChronoEdgesForGroup(group, cards, isExternalCourse),
-  );
+  const dismissedSet = new Set(dismissedEdgeIds);
+  const manualPairs = new Set<string>();
+  for (const e of manualEdges) {
+    manualPairs.add(`${e.fromId}->${e.toId}`);
+    manualPairs.add(`${e.toId}->${e.fromId}`);
+  }
+  const autoEdges = groups
+    .flatMap((group) => buildAutoChronoEdgesForGroup(group, cards, isExternalCourse))
+    .filter((e) => !dismissedSet.has(e.id) && !manualPairs.has(`${e.fromId}->${e.toId}`));
   return [...manualEdges, ...autoEdges];
+}
+
+export function deleteCanvasEdge(state: CourseCanvasState, edgeId: string): CourseCanvasState {
+  const target = state.edges.find((e) => e.id === edgeId);
+  if (!target) return state;
+  const nextEdges = state.edges.filter((e) => e.id !== edgeId);
+  if (target.edgeKind === "auto-chrono" && !state.dismissedEdgeIds.includes(target.id)) {
+    return {
+      ...state,
+      edges: nextEdges,
+      dismissedEdgeIds: [...state.dismissedEdgeIds, target.id],
+    };
+  }
+  return {
+    ...state,
+    edges: nextEdges,
+  };
 }
 
 export function findFreeSlotInGroup(
@@ -1231,6 +1266,7 @@ export function reconcileCanvasWithNotes(
         edges: existingState.edges.map((e) => ({ ...e })),
         strokes: existingState.strokes.map((s) => ({ ...s })),
         dismissedNoteIds: [...existingState.dismissedNoteIds],
+        dismissedEdgeIds: [...(existingState.dismissedEdgeIds ?? [])],
       }
     : createEmptyCanvasState(courseId);
 
@@ -1317,6 +1353,15 @@ export function reconcileCanvasWithNotes(
         s.parentGroupId = remappedGroupIds.get(s.parentGroupId)!;
       }
     }
+    base.dismissedEdgeIds = base.dismissedEdgeIds.map((edgeId) => {
+      for (const [oldId, newId] of remappedGroupIds) {
+        const oldPrefix = `chrono-${oldId}-`;
+        if (edgeId.startsWith(oldPrefix)) {
+          return `chrono-${newId}-${edgeId.slice(oldPrefix.length)}`;
+        }
+      }
+      return edgeId;
+    });
   }
 
   // Prune empty legacy v1 `cnode_group_*` shells whose cards have already migrated into `vgroup-*`
@@ -1553,7 +1598,13 @@ export function reconcileCanvasWithNotes(
   if (expandedGroupIds.size > 0) {
     resolveArtboardOverlaps(expandedGroupIds, base.groups, base.cards, base.strokes);
   }
-  base.edges = rebuildAllAutoChronoEdges(base.groups, base.cards, base.edges, isExternal);
+  base.edges = rebuildAllAutoChronoEdges(
+    base.groups,
+    base.cards,
+    base.edges,
+    isExternal,
+    base.dismissedEdgeIds,
+  );
   base.lastSyncRevision = Math.max(base.lastSyncRevision, syncRevision);
   return base;
 }
@@ -1681,7 +1732,13 @@ export function applyCardDropMembership(
     groups: nextGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
+    edges: rebuildAllAutoChronoEdges(
+      nextGroups,
+      nextCards,
+      state.edges,
+      isExternalCourse,
+      state.dismissedEdgeIds,
+    ),
   };
 }
 
@@ -1719,12 +1776,14 @@ export function applyCardHeightUpdate(
   }));
 
   const expandedIds: string[] = [];
+  let didReflow = false;
   if (target.groupId && !deferReflow) {
     const group = nextGroups.find((g) => g.id === target.groupId);
     if (group && group.type === "video-artboard" && group.layoutMode === "auto") {
       const prevW = group.width;
       const prevH = group.height;
       layoutCardsInArtboard(group, nextCards, cardLayout, isExternalCourse);
+      didReflow = true;
       if (group.width > prevW || group.height > prevH) {
         expandedIds.push(group.id);
       }
@@ -1751,8 +1810,14 @@ export function applyCardHeightUpdate(
     cards: nextCards,
     strokes: nextStrokes,
     edges:
-      expandedIds.length > 0
-        ? rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse)
+      didReflow || expandedIds.length > 0
+        ? rebuildAllAutoChronoEdges(
+            nextGroups,
+            nextCards,
+            state.edges,
+            isExternalCourse,
+            state.dismissedEdgeIds,
+          )
         : state.edges,
   };
 }
@@ -1817,7 +1882,13 @@ export function resizeCardToFit(
     groups: nextGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
+    edges: rebuildAllAutoChronoEdges(
+      nextGroups,
+      nextCards,
+      state.edges,
+      isExternalCourse,
+      state.dismissedEdgeIds,
+    ),
   };
 }
 
@@ -1862,7 +1933,13 @@ export function tidyVideoArtboard(
     groups: nextGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
+    edges: rebuildAllAutoChronoEdges(
+      nextGroups,
+      nextCards,
+      state.edges,
+      isExternalCourse,
+      state.dismissedEdgeIds,
+    ),
   };
 }
 
@@ -1943,7 +2020,13 @@ export function tidySelectedCards(
     ...state,
     groups: nextGroups,
     cards: nextCards,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
+    edges: rebuildAllAutoChronoEdges(
+      nextGroups,
+      nextCards,
+      state.edges,
+      isExternalCourse,
+      state.dismissedEdgeIds,
+    ),
   };
 }
 
@@ -2041,6 +2124,7 @@ export function returnCardToOriginGroup(
       nextCards,
       state.edges,
       Boolean(layoutOptions.isExternalCourse),
+      state.dismissedEdgeIds,
     ),
   };
 }
@@ -2106,6 +2190,7 @@ export function restoreNoteCardToCanvas(
       nextCards,
       state.edges,
       Boolean(layoutOptions.isExternalCourse),
+      state.dismissedEdgeIds,
     ),
   };
 }
@@ -2442,6 +2527,7 @@ export function tidyAllCanvasArtboards(
       nextCards,
       state.edges,
       Boolean(layoutOptions.isExternalCourse),
+      state.dismissedEdgeIds,
     ),
   };
 }
@@ -2522,12 +2608,35 @@ export function resetCanvasArrangement(
     return true;
   });
 
+  const cardById = new Map(nextCards.map((c) => [c.id, c]));
+  const groupById = new Map(populatedGroups.map((g) => [g.id, g]));
+  const cleanedEdges = state.edges.filter((edge) => {
+    if (edge.edgeKind !== "manual") return true;
+    const fromCard = cardById.get(edge.fromId);
+    const toCard = cardById.get(edge.toId);
+    if (!fromCard || !toCard) return false;
+    if (
+      fromCard.type === "video-note" &&
+      toCard.type === "video-note" &&
+      !fromCard.isCanvasOnly &&
+      !toCard.isCanvasOnly &&
+      fromCard.groupId !== null &&
+      fromCard.groupId === toCard.groupId &&
+      groupById.get(fromCard.groupId)?.type === "video-artboard"
+    ) {
+      return false;
+    }
+    return true;
+  });
+
   return tidyAllCanvasArtboards(
     {
       ...state,
       groups: populatedGroups,
       cards: nextCards,
       strokes: nextStrokes,
+      edges: cleanedEdges,
+      dismissedEdgeIds: [],
     },
     lessons,
     layoutOptions,
@@ -3257,7 +3366,13 @@ export function groupSelectionIntoArtboard(
       groups: nextGroups,
       cards: nextCards,
       strokes: nextStrokes,
-      edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
+      edges: rebuildAllAutoChronoEdges(
+        nextGroups,
+        nextCards,
+        state.edges,
+        isExternalCourse,
+        state.dismissedEdgeIds,
+      ),
     },
   };
 }

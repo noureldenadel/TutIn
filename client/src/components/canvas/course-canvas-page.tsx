@@ -21,6 +21,7 @@ import {
   writeAppSettings,
   type CanvasArtboardCardLayout,
   type CanvasBoardLayoutMode,
+  type CanvasEdgeStyle,
 } from "@/lib/app-settings";
 import { isDirectLinkCourse, type Course } from "@/lib/courses";
 import {
@@ -39,6 +40,7 @@ import {
   computeFitViewport,
   createCanvasClipboardPayload,
   createCanvasId,
+  deleteCanvasEdge,
   estimateVideoNoteCardHeight,
   fetchCourseCanvas,
   findConnectionTargetCard,
@@ -172,7 +174,7 @@ function writeCanvasClipboardSync(payload: CanvasClipboardPayload): void {
 
 type HistorySnapshot = Pick<
   CourseCanvasState,
-  "groups" | "cards" | "edges" | "strokes" | "dismissedNoteIds"
+  "groups" | "cards" | "edges" | "strokes" | "dismissedNoteIds" | "dismissedEdgeIds"
 >;
 
 function snapshotOf(state: CourseCanvasState): HistorySnapshot {
@@ -185,6 +187,7 @@ function snapshotOf(state: CourseCanvasState): HistorySnapshot {
       points: s.points.map((pt) => [...pt] as [number, number, number]),
     })),
     dismissedNoteIds: [...state.dismissedNoteIds],
+    dismissedEdgeIds: [...state.dismissedEdgeIds],
   };
 }
 
@@ -259,9 +262,13 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     );
   }, [isExternalCourse]);
 
+  const [edgeStyle, setEdgeStyle] = useState<CanvasEdgeStyle>(
+    () => readAppSettings().canvasEdgeStyle,
+  );
   useEffect(() => {
     const syncLayoutSettings = () => {
       const s = readAppSettings();
+      setEdgeStyle(s.canvasEdgeStyle);
       setLayoutOptions((prev) =>
         prev.boardLayout === s.canvasBoardLayout &&
         prev.cardLayout === s.canvasCardLayout &&
@@ -588,7 +595,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       canvasState.cards !== saved.cards ||
       canvasState.edges !== saved.edges ||
       canvasState.strokes !== saved.strokes ||
-      canvasState.dismissedNoteIds !== saved.dismissedNoteIds;
+      canvasState.dismissedNoteIds !== saved.dismissedNoteIds ||
+      canvasState.dismissedEdgeIds !== saved.dismissedEdgeIds;
     const viewportDirty = !saved || canvasState.viewport !== saved.viewport;
 
     if (!structureDirty && !viewportDirty) return;
@@ -655,7 +663,8 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         current.cards !== saved.cards ||
         current.edges !== saved.edges ||
         current.strokes !== saved.strokes ||
-        current.dismissedNoteIds !== saved.dismissedNoteIds;
+        current.dismissedNoteIds !== saved.dismissedNoteIds ||
+        current.dismissedEdgeIds !== saved.dismissedEdgeIds;
       const viewportDirty =
         !saved ||
         current.viewport.x !== saved.viewport.x ||
@@ -1425,7 +1434,13 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           cards: nextCards,
           strokes: nextStrokes,
           dismissedNoteIds: nextDismissed,
-          edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, prev.edges, isExternalCourse),
+          edges: rebuildAllAutoChronoEdges(
+            nextGroups,
+            nextCards,
+            prev.edges,
+            isExternalCourse,
+            prev.dismissedEdgeIds,
+          ),
         };
       });
 
@@ -1507,23 +1522,48 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         (e) => e.edgeKind === "manual" && e.fromId === fromId && e.toId === targetCardId,
       );
       if (!duplicate) {
-        applyWithUndo((prev) => ({
-          ...prev,
-          edges: [
-            ...prev.edges,
-            {
-              id: createCanvasId("cedge"),
-              edgeKind: "manual",
-              fromId,
-              toId: targetCardId,
-              fromSide,
-              toSide,
-              style: "solid",
-              createdAt: Date.now(),
-            },
-          ],
-        }));
+        applyWithUndo((prev) => {
+          const replacedAutoIds = prev.edges
+            .filter(
+              (e) =>
+                e.edgeKind === "auto-chrono" &&
+                ((e.fromId === fromId && e.toId === targetCardId) ||
+                  (e.fromId === targetCardId && e.toId === fromId)),
+            )
+            .map((e) => e.id);
+          const replacedSet = new Set(replacedAutoIds);
+          const nextDismissedEdges =
+            replacedAutoIds.length > 0
+              ? Array.from(new Set([...prev.dismissedEdgeIds, ...replacedAutoIds]))
+              : prev.dismissedEdgeIds;
+
+          return {
+            ...prev,
+            dismissedEdgeIds: nextDismissedEdges,
+            edges: [
+              ...prev.edges.filter((e) => !replacedSet.has(e.id)),
+              {
+                id: createCanvasId("cedge"),
+                edgeKind: "manual",
+                fromId,
+                toId: targetCardId,
+                fromSide,
+                toSide,
+                style: "solid",
+                createdAt: Date.now(),
+              },
+            ],
+          };
+        });
       }
+    },
+    [applyWithUndo],
+  );
+
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      applyWithUndo((prev) => deleteCanvasEdge(prev, edgeId));
+      setSelectedEdgeId((curr) => (curr === edgeId ? null : curr));
     },
     [applyWithUndo],
   );
@@ -1646,11 +1686,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       if (e.key === "Delete" || e.key === "Backspace") {
         if (curSelectedEdge) {
           e.preventDefault();
-          applyWithUndo((prev) => ({
-            ...prev,
-            edges: prev.edges.filter((edge) => edge.id !== curSelectedEdge),
-          }));
-          setSelectedEdgeId(null);
+          handleDeleteEdge(curSelectedEdge);
           return;
         }
         if (curSelectedCards.size > 0 || curSelectedGroups.size > 0) {
@@ -1756,6 +1792,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     commitPendingEdit,
     deleteSelectionByIds,
     fitToView,
+    handleDeleteEdge,
     handleRedo,
     handleUndo,
     insertCustomArtboard,
@@ -2999,17 +3036,6 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     setSelectedGroupIds(new Set());
   }, []);
 
-  const handleDeleteEdge = useCallback(
-    (edgeId: string) => {
-      applyWithUndo((prev) => ({
-        ...prev,
-        edges: prev.edges.filter((edge) => edge.id !== edgeId),
-      }));
-      setSelectedEdgeId(null);
-    },
-    [applyWithUndo],
-  );
-
   const handleContextMenuEdge = useCallback((edgeId: string, ev: React.MouseEvent) => {
     setSelectedEdgeId(edgeId);
     setSelectedCardIds(new Set());
@@ -3185,6 +3211,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           edges={canvasState.edges}
           cards={visibleCards}
           zoom={canvasState.viewport.zoom}
+          edgeStyle={edgeStyle}
           selectedEdgeId={selectedEdgeId}
           connectingFrom={connectingFrom}
           connectingSnapTarget={snapConnectTarget}
@@ -3431,13 +3458,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
               groups: prev.groups.map((g) => (targetSet.has(g.id) ? { ...g, collapsed } : g)),
             }));
           }}
-          onDeleteEdge={(edgeId) => {
-            applyWithUndo((prev) => ({
-              ...prev,
-              edges: prev.edges.filter((edge) => edge.id !== edgeId),
-            }));
-            setSelectedEdgeId((curr) => (curr === edgeId ? null : curr));
-          }}
+          onDeleteEdge={handleDeleteEdge}
           onAddNoteAt={(worldX, worldY) => spawnCardAt("canvas-note", worldX, worldY)}
           onAddTextAt={(worldX, worldY) => spawnCardAt("text", worldX, worldY)}
           onAddArtboardAt={(worldX, worldY) => insertCustomArtboardAt(worldX, worldY)}

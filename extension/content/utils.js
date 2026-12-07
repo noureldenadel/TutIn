@@ -8,6 +8,40 @@ window.TUNEPLAY.utils = (function () {
 
   const MIN_SPEED = 0.1;
   const MAX_SPEED = 16.0;
+  let lastInteractedVideo = null;
+  const videoIds = new WeakMap();
+  let nextVideoId = 1;
+
+  function getVideoId(video) {
+    if (!video || typeof video !== 'object') return 0;
+    let id = videoIds.get(video);
+    if (!id) {
+      id = nextVideoId++;
+      videoIds.set(video, id);
+    }
+    return id;
+  }
+
+  function getLastInteractedVideo() {
+    return lastInteractedVideo && lastInteractedVideo.isConnected ? lastInteractedVideo : null;
+  }
+
+  function installInteractionTrackers() {
+    const markVideo = (ev) => {
+      const target = ev && ev.target;
+      if (target && target.tagName === 'VIDEO') {
+        lastInteractedVideo = target;
+        getVideoId(target);
+      }
+    };
+    try {
+      document.addEventListener('play', markVideo, true);
+      document.addEventListener('playing', markVideo, true);
+      document.addEventListener('seeking', markVideo, true);
+      document.addEventListener('pointerdown', markVideo, true);
+    } catch {}
+  }
+  installInteractionTrackers();
 
   // 1. Recursively find all <video> elements including inside open Shadow DOMs
   function findAllVideos(root = document, results = []) {
@@ -69,6 +103,7 @@ window.TUNEPLAY.utils = (function () {
       const hasFrames = v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0;
 
       if (!v.paused && !v.ended && hasFrames) score += 10000000;
+      if (v === lastInteractedVideo && v.isConnected && hasFrames) score += 2000000;
       if (hasFrames) score += 1000000;
       if (visibleArea > 0) score += visibleArea;
       else {
@@ -198,6 +233,8 @@ window.TUNEPLAY.utils = (function () {
     findAllVideos,
     getVisibleArea,
     findActiveVideo,
+    getVideoId,
+    getLastInteractedVideo,
     clampSpeed,
     formatSpeed,
     formatTimestamp,

@@ -248,7 +248,7 @@ export function readCanvasStateFromDb(courseId) {
         zoom: Number.isFinite(Number(vp.zoom)) && Number(vp.zoom) > 0 ? Number(vp.zoom) : 1,
     } : { x: 0, y: 0, zoom: 1 }
 
-    const meta = getOne(`SELECT dismissed_note_ids, last_sync_revision, updated_at FROM canvas_course_meta WHERE course_id = ?`, [courseId])
+    const meta = getOne(`SELECT dismissed_note_ids, dismissed_edge_ids, last_sync_revision, updated_at FROM canvas_course_meta WHERE course_id = ?`, [courseId])
 
     return {
         version: 2,
@@ -258,6 +258,7 @@ export function readCanvasStateFromDb(courseId) {
         edges,
         strokes,
         dismissedNoteIds: safeJsonParse(meta?.dismissed_note_ids, []),
+        dismissedEdgeIds: safeJsonParse(meta?.dismissed_edge_ids, []),
         viewport,
         lastSyncRevision: Number(meta?.last_sync_revision) || 0,
         updatedAt: toEpochMs(meta?.updated_at || vp?.updated_at, Date.now()),
@@ -549,18 +550,20 @@ export function writeCanvasPayloadToDb(courseId, payload, { insideTransaction = 
             }
         }
 
-        // 6. Meta (dismissedNoteIds, revision, updatedAt)
+        // 6. Meta (dismissedNoteIds, dismissedEdgeIds, revision, updatedAt)
         const dismissedJson = JSON.stringify(Array.isArray(payload?.dismissedNoteIds) ? payload.dismissedNoteIds : [])
+        const dismissedEdgesJson = JSON.stringify(Array.isArray(payload?.dismissedEdgeIds) ? payload.dismissedEdgeIds : [])
         const syncRev = Number(payload?.lastSyncRevision) || 0
         const updatedIso = toIsoString(payload?.updatedAt, nowIso)
         run(`
-            INSERT INTO canvas_course_meta (course_id, dismissed_note_ids, last_sync_revision, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO canvas_course_meta (course_id, dismissed_note_ids, dismissed_edge_ids, last_sync_revision, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(course_id) DO UPDATE SET
                 dismissed_note_ids = excluded.dismissed_note_ids,
+                dismissed_edge_ids = excluded.dismissed_edge_ids,
                 last_sync_revision = excluded.last_sync_revision,
                 updated_at = excluded.updated_at
-        `, [courseId, dismissedJson, syncRev, updatedIso])
+        `, [courseId, dismissedJson, dismissedEdgesJson, syncRev, updatedIso])
     }
 
     if (insideTransaction) {

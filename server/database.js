@@ -257,6 +257,8 @@ function runMigrations() {
         { name: '007_canvas_v2_schema', fn: migration007 },
         { name: '008_cleanup_orphaned_video_nodes', fn: migration008 },
         { name: '009_vault_subtitles_folder_paths', fn: migration009 },
+        { name: '010_notes_source_url', fn: migration010 },
+        { name: '011_canvas_dismissed_edges', fn: migration011 },
     ]
 
     for (const migration of migrations) {
@@ -628,6 +630,7 @@ function migration007() {
         `CREATE TABLE IF NOT EXISTS canvas_course_meta (
             course_id TEXT PRIMARY KEY,
             dismissed_note_ids TEXT DEFAULT '[]',
+            dismissed_edge_ids TEXT DEFAULT '[]',
             last_sync_revision INTEGER DEFAULT 0,
             updated_at TEXT,
             FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE
@@ -682,5 +685,25 @@ function migration009() {
         if (changed) {
             run('UPDATE videos SET subtitle_sources = ? WHERE id = ?', [JSON.stringify(updated), row.id])
         }
+    }
+}
+
+/**
+ * Migration 010: Ensure notes.source_url exists on existing databases
+ */
+function migration010() {
+    const cols = getAll('PRAGMA table_info(notes)')
+    if (!cols.some(c => c.name === 'source_url')) {
+        db.run('ALTER TABLE notes ADD COLUMN source_url TEXT')
+    }
+}
+
+/**
+ * Migration 011: Ensure canvas_course_meta.dismissed_edge_ids exists on existing databases
+ */
+function migration011() {
+    const cols = getAll('PRAGMA table_info(canvas_course_meta)')
+    if (!cols.some(c => c.name === 'dismissed_edge_ids')) {
+        db.run("ALTER TABLE canvas_course_meta ADD COLUMN dismissed_edge_ids TEXT DEFAULT '[]'")
     }
 }

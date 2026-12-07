@@ -1,7 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ExternalLink, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 
+import { noteHtmlToMarkdown } from "@/components/notes/note-markdown";
 import { RichNoteHtmlContent, RichNoteSurface } from "@/components/notes/rich-note-surface";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -15,6 +27,7 @@ import {
   type VideoPlayerState,
 } from "@/extension/bridge";
 import { apiRequest } from "@/lib/api";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { fetchCourseCurriculum, type CourseLessonItem } from "@/lib/course-lessons";
 import {
   createNoteOnServer,
@@ -22,6 +35,7 @@ import {
   extractImagesFromHtml,
   fetchCourseNotes,
   hasMeaningfulHtmlContent,
+  stripHtmlToText,
   subscribeCourseNotesChanged,
   updateCourseNoteContent,
   type NoteItem,
@@ -29,6 +43,12 @@ import {
 import { generateId, type Course } from "@/lib/courses";
 import { saveMediaDataUrl } from "@/lib/media-store";
 import { cn } from "@/lib/utils";
+
+const LazyImageLightboxModal = lazy(() =>
+  import("@/components/notes/image-lightbox-modal").then((m) => ({
+    default: m.ImageLightboxModal,
+  })),
+);
 
 export interface PendingScreenshotPayload {
   dataUrl: string;
@@ -94,6 +114,7 @@ interface SidePanelNotesTabProps {
   settings: ExtensionSettingsState;
   pendingScreenshot: PendingScreenshotPayload | null;
   onClearPendingScreenshot: () => void;
+  onUpdateSettings: (patch: Partial<ExtensionSettingsState>) => Promise<void>;
 }
 
 function escapeHtmlText(text: string): string {
@@ -137,6 +158,7 @@ export function SidePanelNotesTab({
   settings,
   pendingScreenshot,
   onClearPendingScreenshot,
+  onUpdateSettings,
 }: SidePanelNotesTabProps) {
   const [lessons, setLessons] = useState<CourseLessonItem[]>([]);
   const [notes, setNotes] = useState<NoteItem[]>([]);
@@ -480,9 +502,26 @@ export function SidePanelNotesTab({
     writeExtNoteDraft(course.id, null);
   };
 
+  const handleCopyNote = async (html: string) => {
+    const markdown = noteHtmlToMarkdown(html) || stripHtmlToText(html);
+    if (!markdown) return;
+    try {
+      await copyTextToClipboard(markdown);
+      toast("Note copied");
+    } catch {
+      toast.error("Failed to copy note");
+    }
+  };
+
+  const sortOrder = settings.notesSortOrder;
+
   const sortedNotes = useMemo(() => {
-    return [...notes].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-  }, [notes]);
+    return [...notes].sort((a, b) =>
+      sortOrder === "asc"
+        ? (a.createdAt ?? 0) - (b.createdAt ?? 0)
+        : (b.createdAt ?? 0) - (a.createdAt ?? 0),
+    );
+  }, [notes, sortOrder]);
 
   const otherSections = useMemo(() => {
     return lessons.filter((l) => l.lessonId !== autoDefaultLesson?.lessonId);
@@ -490,7 +529,7 @@ export function SidePanelNotesTab({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-border/50 px-3 py-2.5">
+      <div className="flex items-center gap-1.5 border-b border-border/50 px-3 py-2.5">
         <Button
           type="button"
           size="sm"
@@ -501,18 +540,58 @@ export function SidePanelNotesTab({
           <span>Add note</span>
         </Button>
 
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={() =>
+            void onUpdateSettings({ notesSortOrder: sortOrder === "asc" ? "desc" : "asc" })
+          }
+          aria-label={sortOrder === "asc" ? "Oldest first" : "Latest first"}
+          title={sortOrder === "asc" ? "Oldest first" : "Latest first"}
+          className="size-8 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+        >
+          {sortOrder === "asc" ? (
+            <ArrowDownWideNarrow className="size-4" />
+          ) : (
+            <ArrowUpNarrowWide className="size-4" />
+          )}
+        </Button>
+
         <Popover open={sectionMenuOpen} onOpenChange={setSectionMenuOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
               title="Note section"
-              className="flex h-8 max-w-[140px] shrink-0 items-center gap-1 rounded-lg bg-secondary/75 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+              className="flex h-8 max-w-[132px] shrink-0 items-center gap-1 rounded-lg bg-secondary/75 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
             >
               <span className="truncate">{activeSectionLabel}</span>
               <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
             </button>
           </PopoverTrigger>
           <PopoverContent align="end" className="w-60 rounded-xl p-2">
+            <form
+              onSubmit={(e) => void handleCreateSection(e)}
+              className="mb-2 flex items-center gap-1.5 border-b border-border/60 pb-2"
+            >
+              <input
+                type="text"
+                value={newSectionTitle}
+                onChange={(e) => setNewSectionTitle(e.target.value)}
+                placeholder="New section..."
+                className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+              />
+              <Button
+                type="submit"
+                size="sm"
+                variant="secondary"
+                disabled={!newSectionTitle.trim() || creatingSection}
+                className="h-7 shrink-0 px-2 text-xs"
+              >
+                Add
+              </Button>
+            </form>
+
             <div className="max-h-48 space-y-0.5 overflow-y-auto custom-scrollbar-sm">
               <button
                 type="button"
@@ -564,42 +643,21 @@ export function SidePanelNotesTab({
                 );
               })}
             </div>
-
-            <form
-              onSubmit={(e) => void handleCreateSection(e)}
-              className="mt-2 flex items-center gap-1.5 border-t border-border/60 pt-2"
-            >
-              <input
-                type="text"
-                value={newSectionTitle}
-                onChange={(e) => setNewSectionTitle(e.target.value)}
-                placeholder="New section..."
-                className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
-              />
-              <Button
-                type="submit"
-                size="sm"
-                variant="secondary"
-                disabled={!newSectionTitle.trim() || creatingSection}
-                className="h-7 shrink-0 px-2 text-xs"
-              >
-                Add
-              </Button>
-            </form>
           </PopoverContent>
         </Popover>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-3 custom-scrollbar-sm">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 pt-1.5 pb-4 custom-scrollbar-sm">
         {showAddNote && !editingNoteId && (
-          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-card">
-            <div className="flex items-center justify-between bg-secondary/35 px-3 py-2">
+          <div className="overflow-hidden rounded-xl bg-background ring-1 ring-primary/35 shadow-card">
+            <div className="flex items-center justify-between bg-secondary/35 px-4 pb-2 pt-3">
               <span className="truncate text-[11px] font-semibold text-muted-foreground">
                 {activeSectionLabel}
               </span>
               <button
                 type="button"
                 aria-label="Cancel"
+                title="Close (Esc)"
                 onClick={handleCancelEditor}
                 className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
@@ -622,14 +680,15 @@ export function SidePanelNotesTab({
               onSuspendSmartTimers={() => cancelSmartTimers(false)}
               compactToolbar
               toolbarPlacement="docked"
-              wrapperPaddingClassName="px-3 py-2"
-              minHeightClassName="min-h-[84px]"
-              maxHeightClassName="max-h-[260px]"
+              wrapperPaddingClassName="px-4 pt-3.5 pb-5"
+              editorClassName="min-h-0"
+              minHeightClassName=""
+              maxHeightClassName=""
               placeholder="Write a note…"
               autoFocus
             />
 
-            <div className="flex items-center justify-end gap-1.5 border-t border-border/60 bg-secondary/25 px-3 py-2">
+            <div className="flex items-center justify-end gap-1.5 border-t border-border/50 bg-secondary/25 px-4 py-2">
               <Button
                 type="button"
                 size="sm"
@@ -668,11 +727,15 @@ export function SidePanelNotesTab({
             return (
               <div
                 key={note.id}
-                className="group overflow-hidden rounded-xl border border-border bg-card shadow-card"
+                className={cn(
+                  "group overflow-hidden rounded-lg bg-secondary/55 transition-colors hover:bg-secondary/75",
+                  isEditing &&
+                    "rounded-xl bg-background ring-1 ring-primary/35 shadow-card hover:bg-background",
+                )}
               >
                 {isEditing ? (
                   <>
-                    <div className="flex items-center justify-between bg-secondary/35 px-3 py-2">
+                    <div className="flex items-center justify-between bg-secondary/35 px-4 pb-2 pt-3">
                       <span className="truncate text-[11px] font-semibold text-muted-foreground">
                         {sectionLabel}
                       </span>
@@ -701,13 +764,15 @@ export function SidePanelNotesTab({
                       onSuspendSmartTimers={() => cancelSmartTimers(false)}
                       compactToolbar
                       toolbarPlacement="docked"
-                      wrapperPaddingClassName="px-3 py-2"
-                      minHeightClassName="min-h-[84px]"
-                      maxHeightClassName="max-h-[260px]"
+                      wrapperPaddingClassName="px-4 pt-3.5 pb-5"
+                      editorClassName="min-h-0"
+                      minHeightClassName=""
+                      maxHeightClassName=""
+                      placeholder="Edit note…"
                       autoFocus
                     />
 
-                    <div className="flex items-center justify-end gap-1.5 border-t border-border/60 bg-secondary/25 px-3 py-2">
+                    <div className="flex items-center justify-end gap-1.5 border-t border-border/50 bg-secondary/25 px-4 py-2">
                       <Button
                         type="button"
                         size="sm"
@@ -728,8 +793,8 @@ export function SidePanelNotesTab({
                     </div>
                   </>
                 ) : (
-                  <div className="p-3">
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <div className="space-y-2.5 px-4 pt-3.5 pb-4.5">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate text-[11px] font-medium text-muted-foreground">
                           {sectionLabel}
@@ -740,14 +805,23 @@ export function SidePanelNotesTab({
                             onClick={() => openBrowserTab(safeSourceUrl)}
                             title="Open source page"
                             aria-label="Open source page"
-                            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
                           >
                             <ExternalLink className="size-3" />
                           </button>
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                        <button
+                          type="button"
+                          title="Copy note"
+                          aria-label="Copy note"
+                          onClick={() => void handleCopyNote(note.content)}
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+                        >
+                          <Copy className="size-3.5" />
+                        </button>
                         <button
                           type="button"
                           title="Edit note"
@@ -758,7 +832,7 @@ export function SidePanelNotesTab({
                             setNoteContent(note.content);
                             setEditorKey((k) => k + 1);
                           }}
-                          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
                         >
                           <Pencil className="size-3.5" />
                         </button>
@@ -769,7 +843,7 @@ export function SidePanelNotesTab({
                           onClick={() =>
                             deleteCourseNoteById(course.id, note.id, { source: "player" })
                           }
-                          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
                         >
                           <Trash2 className="size-3.5" />
                         </button>
@@ -798,27 +872,14 @@ export function SidePanelNotesTab({
       </div>
 
       {previewSrc && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setPreviewSrc(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
-        >
-          <button
-            type="button"
-            aria-label="Close preview"
-            onClick={() => setPreviewSrc(null)}
-            className="absolute top-3 right-3 rounded-lg bg-card p-1.5 text-foreground shadow-card"
-          >
-            <X className="size-4" />
-          </button>
-          <img
+        <Suspense fallback={null}>
+          <LazyImageLightboxModal
             src={previewSrc}
-            alt="Note preview"
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-full max-w-full rounded-lg object-contain"
+            alt="Note screenshot preview"
+            downloadName="screenshot.png"
+            onClose={() => setPreviewSrc(null)}
           />
-        </div>
+        </Suspense>
       )}
     </div>
   );

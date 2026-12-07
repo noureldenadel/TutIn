@@ -24,9 +24,11 @@ import {
   getActiveTab,
   loadExtensionSettings,
   openBrowserTab,
+  requestTabTranscriptDebug,
   saveExtensionSettings,
   type ActiveTabMetadata,
   type ExtensionSettingsState,
+  type SubtitleDebugFrameReport,
   type TranscriptBridgeState,
   type VideoPlayerState,
 } from "@/extension/bridge";
@@ -36,12 +38,13 @@ import {
   matchCourseForUrl,
 } from "@/extension/course-matcher";
 import { SidePanelNotesTab, type PendingScreenshotPayload } from "@/extension/sidepanel-notes-tab";
+import { SidePanelPlaylistTab } from "@/extension/sidepanel-playlist-tab";
 import { SidePanelTranscriptTab } from "@/extension/sidepanel-transcript-tab";
 import { apiRequest } from "@/lib/api";
 import { createCourse, generateId, mapApiCourse, type Course } from "@/lib/courses";
 import { cn } from "@/lib/utils";
 
-type SidePanelTab = "notes" | "transcript";
+type SidePanelTab = "playlist" | "notes" | "transcript";
 
 const OFFLINE_DOT_COORDS = [
   [1, 0],
@@ -98,6 +101,7 @@ const EMPTY_TAB_META: ActiveTabMetadata = {
 const DEFAULT_SETTINGS: ExtensionSettingsState = {
   smartPauseEnabled: true,
   smartPauseDelay: 4,
+  notesSortOrder: "desc",
   externalNoteGroupMode: "day",
   tutinServerUrl: "http://127.0.0.1:9474",
   tutinWebUrl: "http://localhost:5173",
@@ -122,6 +126,7 @@ export function SidePanelApp() {
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [pendingScreenshot, setPendingScreenshot] = useState<PendingScreenshotPayload | null>(null);
+  const [debugReports, setDebugReports] = useState<SubtitleDebugFrameReport[]>([]);
 
   const portRef = useRef<ChromeExtensionApi.Port | null>(null);
   const activeTabIdRef = useRef<number | null>(null);
@@ -187,6 +192,7 @@ export function SidePanelApp() {
     }
 
     activeTabIdRef.current = tab.id;
+    setDebugReports([]);
     try {
       portRef.current?.postMessage({ type: "SIDEPANEL_REGISTER", tabId: tab.id });
     } catch {
@@ -215,6 +221,7 @@ export function SidePanelApp() {
       if (
         changes["smartPauseEnabled"] ||
         changes["smartPauseDelay"] ||
+        changes["notesSortOrder"] ||
         changes["externalNoteGroupMode"] ||
         changes["tutinServerUrl"] ||
         changes["tutinWebUrl"] ||
@@ -253,6 +260,43 @@ export function SidePanelApp() {
               : [],
             selectedTrackId:
               typeof msg["selectedTrackId"] === "string" ? msg["selectedTrackId"] : null,
+          });
+          return;
+        }
+        if (
+          type === "TRANSCRIPT_DEBUG_REPORT" &&
+          msg["report"] &&
+          typeof msg["report"] === "object"
+        ) {
+          const rawReport = msg["report"] as Record<string, unknown>;
+          const frameId = typeof msg["frameId"] === "number" ? msg["frameId"] : 0;
+          const nextReport: SubtitleDebugFrameReport = {
+            frameId,
+            frameUrl: typeof rawReport["frameUrl"] === "string" ? rawReport["frameUrl"] : "",
+            isTopFrame: Boolean(rawReport["isTopFrame"]),
+            timestamp:
+              typeof rawReport["timestamp"] === "number" ? rawReport["timestamp"] : Date.now(),
+            selectedTrackId:
+              typeof rawReport["selectedTrackId"] === "string"
+                ? rawReport["selectedTrackId"]
+                : null,
+            videos: Array.isArray(rawReport["videos"])
+              ? (rawReport["videos"] as SubtitleDebugFrameReport["videos"])
+              : [],
+            tracks: Array.isArray(rawReport["tracks"])
+              ? (rawReport["tracks"] as SubtitleDebugFrameReport["tracks"])
+              : [],
+            events: Array.isArray(rawReport["events"])
+              ? (rawReport["events"] as SubtitleDebugFrameReport["events"])
+              : [],
+          };
+          setDebugReports((prev) => {
+            const rest = prev.filter(
+              (r) => !(r.frameId === nextReport.frameId && r.frameUrl === nextReport.frameUrl),
+            );
+            return [...rest, nextReport].sort(
+              (a, b) => Number(b.isTopFrame) - Number(a.isTopFrame),
+            );
           });
           return;
         }
@@ -666,30 +710,33 @@ export function SidePanelApp() {
       )}
 
       {/* Unmatched Course Bar or Inline Add Form */}
-      {serverOnline === true && !selectedCourse && !showAddCourseForm && activeTab === "notes" && (
-        <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-secondary/45 px-3 py-2">
-          <span className="truncate text-xs text-muted-foreground">Unlinked page</span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => setCourseMenuOpen(true)}
-              className="h-7 gap-1 px-2.5 text-xs"
-            >
-              <Link2 className="size-3" /> Link
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={handleOpenAddCourse}
-              className="h-7 gap-1 px-2.5 text-xs"
-            >
-              <Plus className="size-3" /> Add course
-            </Button>
+      {serverOnline === true &&
+        !selectedCourse &&
+        !showAddCourseForm &&
+        (activeTab === "notes" || activeTab === "playlist") && (
+          <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-secondary/45 px-3 py-2">
+            <span className="truncate text-xs text-muted-foreground">Unlinked page</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setCourseMenuOpen(true)}
+                className="h-7 gap-1 px-2.5 text-xs"
+              >
+                <Link2 className="size-3" /> Link
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleOpenAddCourse}
+                className="h-7 gap-1 px-2.5 text-xs"
+              >
+                <Plus className="size-3" /> Add course
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {showAddCourseForm && (
         <form
@@ -739,22 +786,23 @@ export function SidePanelApp() {
         </form>
       )}
 
-      {/* Segmented 2-Tab Navigation */}
+      {/* Segmented 3-Tab Navigation */}
       <div className="border-b border-border/50 px-3 py-2">
         <div
           role="tablist"
-          className="relative grid grid-cols-2 rounded-lg bg-secondary/75 p-1 select-none"
+          className="relative grid grid-cols-3 rounded-lg bg-secondary/75 p-1 select-none"
         >
           <span
             aria-hidden="true"
             style={{
-              width: "calc((100% - 8px) / 2)",
-              transform: `translate3d(${activeTab === "notes" ? 0 : 100}%, 0, 0)`,
+              width: "calc((100% - 8px) / 3)",
+              transform: `translate3d(${activeTab === "playlist" ? 0 : activeTab === "notes" ? 100 : 200}%, 0, 0)`,
             }}
             className="pointer-events-none absolute top-1 bottom-1 left-1 rounded-sm bg-card shadow-card transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:bg-accent"
           />
           {(
             [
+              ["playlist", "Playlist"],
               ["notes", "Notes"],
               ["transcript", "Transcript"],
             ] as const
@@ -779,6 +827,60 @@ export function SidePanelApp() {
 
       {/* Panels */}
       <div className="min-h-0 flex-1">
+        <div
+          role="tabpanel"
+          aria-hidden={activeTab !== "playlist"}
+          className={cn("h-full", activeTab !== "playlist" && "hidden")}
+        >
+          {serverOnline === false ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+              <p className="text-xs text-muted-foreground">Start TutIn to track course progress.</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => void loadServerCourses()}
+                className="h-8 gap-1.5 text-xs"
+              >
+                <RefreshCw className="size-3.5" /> Retry
+              </Button>
+            </div>
+          ) : selectedCourse ? (
+            <SidePanelPlaylistTab
+              course={selectedCourse}
+              onCourseUpdated={(updated) =>
+                setCourses((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+              }
+              isVisible={activeTab === "playlist"}
+            />
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+              <p className="text-xs text-muted-foreground">
+                Link or add this page to a TutIn course to track lessons.
+              </p>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setCourseMenuOpen(true)}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <Link2 className="size-3.5" /> Link course
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleOpenAddCourse}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <Plus className="size-3.5" /> Add course
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+
         <div
           role="tabpanel"
           aria-hidden={activeTab !== "notes"}
@@ -808,6 +910,7 @@ export function SidePanelApp() {
               settings={settings}
               pendingScreenshot={pendingScreenshot}
               onClearPendingScreenshot={() => setPendingScreenshot(null)}
+              onUpdateSettings={updateSettingsPatch}
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -846,6 +949,12 @@ export function SidePanelApp() {
             tabId={tabMeta.tabId}
             transcriptState={transcriptState}
             videoState={videoState}
+            debugReports={debugReports}
+            onRefreshDebug={() => {
+              if (!tabMeta.tabId) return;
+              setDebugReports([]);
+              void requestTabTranscriptDebug(tabMeta.tabId);
+            }}
             isVisible={activeTab === "transcript"}
           />
         </div>

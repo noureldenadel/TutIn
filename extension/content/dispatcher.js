@@ -190,6 +190,28 @@ window.TUNEPLAY = window.TUNEPLAY || {};
       return false;
     }
 
+    if (message.type === 'BROADCAST_TRANSCRIPT_DEBUG') {
+      if (window.TUNEPLAY.transcript && typeof window.TUNEPLAY.transcript.getDebugSnapshot === 'function') {
+        const report = window.TUNEPLAY.transcript.getDebugSnapshot();
+        if (
+          window.top === window ||
+          report.videos.length > 0 ||
+          report.tracks.length > 0 ||
+          report.events.length > 0
+        ) {
+          try {
+            chrome.runtime?.sendMessage?.({
+              type: 'TRANSCRIPT_DEBUG_REPORT',
+              report
+            }, () => {
+              void chrome.runtime.lastError;
+            });
+          } catch {}
+        }
+      }
+      return false;
+    }
+
     if (message.type === 'SET_SPEED') {
       if (window.TUNEPLAY.speed && message.speed !== undefined) {
         const applied = window.TUNEPLAY.speed.setSpeed(message.speed, {

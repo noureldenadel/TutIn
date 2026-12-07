@@ -14,7 +14,9 @@ import {
   computeCanvasEdgeScale,
   computeEdgeHitStrokeWidth,
 } from "@/components/canvas/canvas-tokens";
+import type { CanvasEdgeStyle } from "@/lib/app-settings";
 import {
+  CANVAS_CARD_GAP,
   getDetachedSideAnchors,
   type CanvasCard,
   type CanvasEdge,
@@ -50,11 +52,199 @@ function getBezierPoints(
   return { c1x: c1.x, c1y: c1.y, c2x: c2.x, c2y: c2.y };
 }
 
+function buildRoundedOrthogonalPath(
+  rawPoints: ReadonlyArray<{ x: number; y: number }>,
+  maxRadius = 8,
+): string {
+  const pts: Array<{ x: number; y: number }> = [];
+  for (const pt of rawPoints) {
+    const prev = pts[pts.length - 1];
+    if (prev && Math.abs(prev.x - pt.x) < 0.5 && Math.abs(prev.y - pt.y) < 0.5) continue;
+    pts.push(pt);
+  }
+  // Remove collinear intermediate points
+  const simplified: Array<{ x: number; y: number }> = [];
+  for (const pt of pts) {
+    while (simplified.length >= 2) {
+      const a = simplified[simplified.length - 2]!;
+      const b = simplified[simplified.length - 1]!;
+      const sameX = Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - pt.x) < 0.5;
+      const sameY = Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - pt.y) < 0.5;
+      if (sameX || sameY) {
+        simplified.pop();
+      } else {
+        break;
+      }
+    }
+    simplified.push(pt);
+  }
+  if (simplified.length === 0) return "";
+  if (simplified.length === 1) return `M ${simplified[0]!.x} ${simplified[0]!.y}`;
+
+  let d = `M ${simplified[0]!.x} ${simplified[0]!.y}`;
+  for (let i = 1; i < simplified.length - 1; i += 1) {
+    const prev = simplified[i - 1]!;
+    const curr = simplified[i]!;
+    const next = simplified[i + 1]!;
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 0.5 || len2 < 0.5) {
+      d += ` L ${curr.x} ${curr.y}`;
+      continue;
+    }
+    const r = Math.min(maxRadius, len1 / 2, len2 / 2);
+    const p1x = curr.x - (v1x / len1) * r;
+    const p1y = curr.y - (v1y / len1) * r;
+    const p2x = curr.x + (v2x / len2) * r;
+    const p2y = curr.y + (v2y / len2) * r;
+    d += ` L ${p1x} ${p1y} Q ${curr.x} ${curr.y}, ${p2x} ${p2y}`;
+  }
+  const last = simplified[simplified.length - 1]!;
+  d += ` L ${last.x} ${last.y}`;
+  return d;
+}
+
+function buildGeneralElbowPath(
+  from: { x: number; y: number; side: CanvasSide },
+  to: { x: number; y: number; side: CanvasSide },
+): string {
+  const fromHoriz = from.side === "left" || from.side === "right";
+  const toHoriz = to.side === "left" || to.side === "right";
+  const stub = 24;
+
+  if (fromHoriz && toHoriz) {
+    const forward =
+      (from.side === "right" && to.x >= from.x + 12) ||
+      (from.side === "left" && to.x <= from.x - 12);
+    if (forward) {
+      const midX = (from.x + to.x) / 2;
+      return buildRoundedOrthogonalPath([
+        { x: from.x, y: from.y },
+        { x: midX, y: from.y },
+        { x: midX, y: to.y },
+        { x: to.x, y: to.y },
+      ]);
+    }
+    const outX = from.x + (from.side === "right" ? stub : -stub);
+    const inX = to.x + (to.side === "right" ? stub : -stub);
+    const midY = (from.y + to.y) / 2;
+    return buildRoundedOrthogonalPath([
+      { x: from.x, y: from.y },
+      { x: outX, y: from.y },
+      { x: outX, y: midY },
+      { x: inX, y: midY },
+      { x: inX, y: to.y },
+      { x: to.x, y: to.y },
+    ]);
+  }
+
+  if (!fromHoriz && !toHoriz) {
+    const forward =
+      (from.side === "bottom" && to.y >= from.y + 12) ||
+      (from.side === "top" && to.y <= from.y - 12);
+    if (forward) {
+      const midY = (from.y + to.y) / 2;
+      return buildRoundedOrthogonalPath([
+        { x: from.x, y: from.y },
+        { x: from.x, y: midY },
+        { x: to.x, y: midY },
+        { x: to.x, y: to.y },
+      ]);
+    }
+    const outY = from.y + (from.side === "bottom" ? stub : -stub);
+    const inY = to.y + (to.side === "bottom" ? stub : -stub);
+    const midX = (from.x + to.x) / 2;
+    return buildRoundedOrthogonalPath([
+      { x: from.x, y: from.y },
+      { x: from.x, y: outY },
+      { x: midX, y: outY },
+      { x: midX, y: inY },
+      { x: to.x, y: inY },
+      { x: to.x, y: to.y },
+    ]);
+  }
+
+  return buildRoundedOrthogonalPath(
+    fromHoriz
+      ? [
+          { x: from.x, y: from.y },
+          { x: to.x, y: from.y },
+          { x: to.x, y: to.y },
+        ]
+      : [
+          { x: from.x, y: from.y },
+          { x: from.x, y: to.y },
+          { x: to.x, y: to.y },
+        ],
+  );
+}
+
+function buildEdgePath(
+  fromCard: CanvasCard,
+  toCard: CanvasCard,
+  fromPoint: { x: number; y: number; side: CanvasSide },
+  toPoint: { x: number; y: number; side: CanvasSide },
+  edgeStyle: CanvasEdgeStyle,
+): string {
+  if (edgeStyle === "curved") {
+    const { c1x, c1y, c2x, c2y } = getBezierPoints(fromPoint, toPoint);
+    return `M ${fromPoint.x} ${fromPoint.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${toPoint.x} ${toPoint.y}`;
+  }
+
+  const sameArtboard = fromCard.groupId !== null && fromCard.groupId === toCard.groupId;
+
+  // Gutter-centered orthogonal routing for column-wrap jumps inside artboards
+  if (
+    sameArtboard &&
+    fromPoint.side === "right" &&
+    toPoint.side === "left" &&
+    toCard.x > fromCard.x + fromCard.width - 12 &&
+    toCard.y < fromCard.y - 40 &&
+    toPoint.x - fromPoint.x >= 8
+  ) {
+    const gutterX = Math.max(
+      fromPoint.x + 4,
+      Math.min(toPoint.x - 4, toCard.x - CANVAS_CARD_GAP / 2),
+    );
+    return buildRoundedOrthogonalPath([
+      { x: fromPoint.x, y: fromPoint.y },
+      { x: gutterX, y: fromPoint.y },
+      { x: gutterX, y: toPoint.y },
+      { x: toPoint.x, y: toPoint.y },
+    ]);
+  }
+
+  // Gutter-centered orthogonal routing for row-wrap jumps inside artboards
+  if (
+    sameArtboard &&
+    fromPoint.side === "bottom" &&
+    toPoint.side === "top" &&
+    toCard.y > fromCard.y + fromCard.height - 12 &&
+    toCard.x < fromCard.x - 40 &&
+    toPoint.y - fromPoint.y >= 8
+  ) {
+    const gutterY = Math.max(
+      fromPoint.y + 4,
+      Math.min(toPoint.y - 4, toCard.y - CANVAS_CARD_GAP / 2),
+    );
+    return buildRoundedOrthogonalPath([
+      { x: fromPoint.x, y: fromPoint.y },
+      { x: fromPoint.x, y: gutterY },
+      { x: toPoint.x, y: gutterY },
+      { x: toPoint.x, y: toPoint.y },
+    ]);
+  }
+
+  return buildGeneralElbowPath(fromPoint, toPoint);
+}
+
 interface ComputedEdgeGeometry {
   edge: CanvasEdge;
   d: string;
-  midX: number;
-  midY: number;
   isAuto: boolean;
 }
 
@@ -65,6 +255,7 @@ export const CanvasEdgesLayer = memo(
       edges: CanvasEdge[];
       cards: CanvasCard[];
       zoom: number;
+      edgeStyle?: CanvasEdgeStyle | undefined;
       selectedEdgeId: string | null;
       connectingFrom: {
         cardId: string;
@@ -82,6 +273,7 @@ export const CanvasEdgesLayer = memo(
       edges,
       cards,
       zoom,
+      edgeStyle = "curved",
       selectedEdgeId,
       connectingFrom,
       connectingSnapTarget,
@@ -100,8 +292,6 @@ export const CanvasEdgesLayer = memo(
     const selectedMarkerRef = useRef<SVGMarkerElement>(null);
     const autoMarkerPathRef = useRef<SVGPathElement>(null);
     const manualMarkerPathRef = useRef<SVGPathElement>(null);
-    const deleteBadgeGroupRef = useRef<SVGGElement>(null);
-    const deleteBadgeMidRef = useRef<{ x: number; y: number } | null>(null);
 
     const cardById = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
 
@@ -111,7 +301,7 @@ export const CanvasEdgesLayer = memo(
       }
     }, [interactive]);
 
-    // Pure geometry memoized ONLY on edges + cards (never recomputed during zoom/pan)
+    // Pure geometry memoized ONLY on edges + cards + edgeStyle (never recomputed during zoom/pan)
     const computedEdges = useMemo<ComputedEdgeGeometry[]>(() => {
       const result: ComputedEdgeGeometry[] = [];
       for (const edge of edges) {
@@ -125,17 +315,15 @@ export const CanvasEdgesLayer = memo(
           edge.fromSide,
           edge.toSide,
         );
-        const { c1x, c1y, c2x, c2y } = getBezierPoints(fromPoint, toPoint);
+        const d = buildEdgePath(fromCard, toCard, fromPoint, toPoint, edgeStyle);
         result.push({
           edge,
-          d: `M ${fromPoint.x} ${fromPoint.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${toPoint.x} ${toPoint.y}`,
-          midX: 0.125 * fromPoint.x + 0.375 * c1x + 0.375 * c2x + 0.125 * toPoint.x,
-          midY: 0.125 * fromPoint.y + 0.375 * c1y + 0.375 * c2y + 0.125 * toPoint.y,
+          d,
           isAuto: edge.edgeKind === "auto-chrono",
         });
       }
       return result;
-    }, [edges, cardById]);
+    }, [edges, cardById, edgeStyle]);
 
     const previewPath = useMemo(() => {
       if (!connectingFrom) return null;
@@ -150,8 +338,7 @@ export const CanvasEdgesLayer = memo(
           connectingFrom.fromSide,
           connectingSnapTarget.toSide,
         );
-        const { c1x, c1y, c2x, c2y } = getBezierPoints(fromPoint, toPoint);
-        return `M ${fromPoint.x} ${fromPoint.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${toPoint.x} ${toPoint.y}`;
+        return buildEdgePath(fromCard, snapCard, fromPoint, toPoint, edgeStyle);
       }
 
       const targetRect = {
@@ -165,9 +352,12 @@ export const CanvasEdgesLayer = memo(
         targetRect,
         connectingFrom.fromSide,
       );
+      if (edgeStyle === "elbow") {
+        return buildGeneralElbowPath(fromPoint, toPoint);
+      }
       const { c1x, c1y, c2x, c2y } = getBezierPoints(fromPoint, toPoint);
       return `M ${fromPoint.x} ${fromPoint.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${toPoint.x} ${toPoint.y}`;
-    }, [connectingFrom, connectingSnapTarget, cardById]);
+    }, [connectingFrom, connectingSnapTarget, cardById, edgeStyle]);
 
     const liveZoomRef = useRef(zoom);
     const applyZoomToSvg = useCallback((nextZoom: number) => {
@@ -179,7 +369,6 @@ export const CanvasEdgesLayer = memo(
       const hitStrokeWidth = computeEdgeHitStrokeWidth(nextZoom, 16);
       const autoOpacity = computeCanvasEdgeOpacity(nextZoom, true, false);
       const manualOpacity = computeCanvasEdgeOpacity(nextZoom, false, false);
-      const deleteBadgeScale = Math.min(3.5, edgeScale);
 
       svg.style.setProperty("--edge-scale", String(edgeScale));
       svg.style.setProperty("--edge-hit-w", `${hitStrokeWidth}px`);
@@ -221,13 +410,6 @@ export const CanvasEdgesLayer = memo(
           String(Math.min(0.92, manualOpacity + 0.08)),
         );
       }
-      if (deleteBadgeGroupRef.current && deleteBadgeMidRef.current) {
-        const { x, y } = deleteBadgeMidRef.current;
-        deleteBadgeGroupRef.current.setAttribute(
-          "transform",
-          `translate(${x}, ${y}) scale(${deleteBadgeScale})`,
-        );
-      }
     }, []);
 
     useImperativeHandle(
@@ -247,18 +429,9 @@ export const CanvasEdgesLayer = memo(
     const hitStrokeWidth = computeEdgeHitStrokeWidth(effectiveZoom, 16);
     const autoOpacity = computeCanvasEdgeOpacity(effectiveZoom, true, false);
     const manualOpacity = computeCanvasEdgeOpacity(effectiveZoom, false, false);
-    const deleteBadgeScale = Math.min(3.5, edgeScale);
     const autoMarkerSize = 8 * edgeScale;
     const manualMarkerSize = 9 * edgeScale;
     const manualHoverMarkerSize = 10 * edgeScale;
-
-    deleteBadgeMidRef.current = null;
-    if (selectedEdgeId) {
-      const sel = computedEdges.find((item) => item.edge.id === selectedEdgeId && !item.isAuto);
-      if (sel) {
-        deleteBadgeMidRef.current = { x: sel.midX, y: sel.midY };
-      }
-    }
 
     return (
       <svg
@@ -348,60 +521,58 @@ export const CanvasEdgesLayer = memo(
           </marker>
         </defs>
 
-        {computedEdges.map(({ edge, d, midX, midY, isAuto }) => {
+        {computedEdges.map(({ edge, d, isAuto }) => {
           const isSelected = edge.id === selectedEdgeId;
-          const isHovered = !isAuto && interactive && hoveredEdgeId === edge.id;
-          const baseWidth = isSelected ? 2.8 : isAuto ? 1.6 : isHovered ? 3 : 2;
+          const isHovered = interactive && hoveredEdgeId === edge.id;
+          const baseWidth = isSelected ? 2.8 : isHovered ? (isAuto ? 2.4 : 3) : isAuto ? 1.6 : 2;
 
           return (
             <g
               key={edge.id}
-              onPointerEnter={!isAuto && interactive ? () => setHoveredEdgeId(edge.id) : undefined}
-              onPointerLeave={
-                !isAuto
-                  ? () => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))
-                  : undefined
-              }
+              onPointerEnter={interactive ? () => setHoveredEdgeId(edge.id) : undefined}
+              onPointerLeave={() => setHoveredEdgeId((curr) => (curr === edge.id ? null : curr))}
             >
-              {!isAuto && (
-                <>
-                  {/* Obsidian-style translucent interaction halo on hover / selection */}
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={isSelected ? "var(--primary)" : "var(--foreground)"}
-                    strokeOpacity={isSelected ? (isHovered ? 0.18 : 0.12) : isHovered ? 0.11 : 0}
-                    strokeLinecap="round"
-                    style={{ strokeWidth: "var(--edge-halo-w)" }}
-                    className="pointer-events-none transition-[stroke-opacity] duration-150 ease-out"
-                  />
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="transparent"
-                    strokeLinecap="round"
-                    style={{ strokeWidth: "var(--edge-hit-w)" }}
-                    className={
-                      interactive ? "pointer-events-auto cursor-pointer" : "pointer-events-none"
-                    }
-                    onPointerDown={(e) => {
-                      if (!interactive || e.button === 1) return;
-                      e.stopPropagation();
-                    }}
-                    onClick={(e) => {
-                      if (!interactive) return;
-                      e.stopPropagation();
-                      onSelectEdge(edge.id);
-                    }}
-                    onContextMenu={(e) => {
-                      if (!interactive) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onContextMenuEdge?.(edge.id, e);
-                    }}
-                  />
-                </>
-              )}
+              {/* Obsidian-style translucent interaction halo on hover / selection */}
+              <path
+                d={d}
+                fill="none"
+                stroke={isSelected ? "var(--primary)" : "var(--foreground)"}
+                strokeOpacity={isSelected ? (isHovered ? 0.18 : 0.12) : isHovered ? 0.11 : 0}
+                strokeLinecap="round"
+                style={{ strokeWidth: "var(--edge-halo-w)" }}
+                className="pointer-events-none transition-[stroke-opacity] duration-150 ease-out"
+              />
+              <path
+                d={d}
+                fill="none"
+                stroke="transparent"
+                strokeLinecap="round"
+                style={{ strokeWidth: "var(--edge-hit-w)" }}
+                className={
+                  interactive ? "pointer-events-auto cursor-pointer" : "pointer-events-none"
+                }
+                onPointerDown={(e) => {
+                  if (!interactive || e.button === 1) return;
+                  e.stopPropagation();
+                }}
+                onClick={(e) => {
+                  if (!interactive) return;
+                  e.stopPropagation();
+                  onSelectEdge(edge.id);
+                }}
+                onDoubleClick={(e) => {
+                  if (!interactive) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDeleteEdge(edge.id);
+                }}
+                onContextMenu={(e) => {
+                  if (!interactive) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onContextMenuEdge?.(edge.id, e);
+                }}
+              />
 
               <path
                 d={d}
@@ -409,18 +580,22 @@ export const CanvasEdgesLayer = memo(
                 stroke={
                   isSelected
                     ? "var(--primary)"
-                    : isAuto
-                      ? "var(--muted-foreground)"
-                      : "var(--foreground)"
+                    : isHovered
+                      ? "var(--foreground)"
+                      : isAuto
+                        ? "var(--muted-foreground)"
+                        : "var(--foreground)"
                 }
                 style={{
                   strokeWidth: `calc(${baseWidth}px * var(--edge-scale, 1))`,
                   strokeOpacity: isSelected
                     ? 1
-                    : isAuto
-                      ? "var(--edge-auto-opacity)"
-                      : isHovered
-                        ? 0.92
+                    : isHovered
+                      ? isAuto
+                        ? 0.85
+                        : 0.92
+                      : isAuto
+                        ? "var(--edge-auto-opacity)"
                         : "var(--edge-manual-opacity)",
                   strokeDasharray: edge.style === "dashed" ? "var(--edge-dash)" : undefined,
                 }}
@@ -434,30 +609,6 @@ export const CanvasEdgesLayer = memo(
                         : "url(#canvas-arrow-manual)"
                 }
               />
-
-              {!isAuto && isSelected && interactive && (
-                <g
-                  ref={deleteBadgeGroupRef}
-                  className="pointer-events-auto cursor-pointer"
-                  transform={`translate(${midX}, ${midY}) scale(${deleteBadgeScale})`}
-                  onPointerDown={(e) => {
-                    if (e.button === 1) return;
-                    e.stopPropagation();
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteEdge(edge.id);
-                  }}
-                >
-                  <circle r="10" fill="var(--card)" stroke="var(--border)" strokeWidth="1.2" />
-                  <path
-                    d="M -3.5 -3.5 L 3.5 3.5 M 3.5 -3.5 L -3.5 3.5"
-                    stroke="var(--destructive)"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                  />
-                </g>
-              )}
             </g>
           );
         })}

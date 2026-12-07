@@ -13,6 +13,7 @@ export type AnalyticsRangePreference = "1y" | "3m";
 export type CourseSidebarTab = "playlist" | "notes" | "transcript";
 export type CanvasBoardLayoutMode = "module-rows" | "wrapped-rows" | "masonry";
 export type CanvasArtboardCardLayout = "columns" | "grid" | "single";
+export type CanvasEdgeStyle = "curved" | "elbow";
 export type ExternalNoteGroupMode = "day" | "general";
 
 export interface CaptionPosition {
@@ -57,6 +58,7 @@ export interface AppSettings {
   canvasBoardLayout: CanvasBoardLayoutMode;
   canvasCardLayout: CanvasArtboardCardLayout;
   canvasColorByModule: boolean;
+  canvasEdgeStyle: CanvasEdgeStyle;
   externalNoteGroupMode: ExternalNoteGroupMode;
   onlineCoursesFolder: string;
 }
@@ -138,6 +140,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   canvasBoardLayout: "module-rows",
   canvasCardLayout: "columns",
   canvasColorByModule: true,
+  canvasEdgeStyle: "curved",
   externalNoteGroupMode: "day",
   onlineCoursesFolder: "",
 };
@@ -347,6 +350,10 @@ function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSett
       typeof raw.canvasColorByModule === "boolean"
         ? raw.canvasColorByModule
         : DEFAULT_APP_SETTINGS.canvasColorByModule,
+    canvasEdgeStyle:
+      raw.canvasEdgeStyle === "elbow" || raw.canvasEdgeStyle === "curved"
+        ? raw.canvasEdgeStyle
+        : DEFAULT_APP_SETTINGS.canvasEdgeStyle,
     externalNoteGroupMode:
       raw.externalNoteGroupMode === "general" || raw.externalNoteGroupMode === "day"
         ? raw.externalNoteGroupMode

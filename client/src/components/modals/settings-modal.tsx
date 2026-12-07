@@ -67,6 +67,7 @@ import {
   readAppSettings,
   writeAppSettings,
   type AppSettings,
+  type CanvasEdgeStyle,
   type ComputeDevice,
   type DubBackgroundMode,
   type DubVoiceEngine,
@@ -686,6 +687,18 @@ export function SettingsModal({
                       options={[
                         { value: "day", label: "By day" },
                         { value: "general", label: "General" },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <Label className="text-sm font-medium">Canvas arrows</Label>
+                    <SegmentedControl<CanvasEdgeStyle>
+                      value={settings.canvasEdgeStyle}
+                      onChange={(v) => updateSetting("canvasEdgeStyle", v)}
+                      options={[
+                        { value: "curved", label: "Curved" },
+                        { value: "elbow", label: "Elbow" },
                       ]}
                     />
                   </div>

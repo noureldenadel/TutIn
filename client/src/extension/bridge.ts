@@ -36,9 +36,67 @@ export interface TranscriptBridgeState {
   selectedTrackId: string | null;
 }
 
+export interface SubtitleDebugVideoInfo {
+  index: number;
+  isActive: boolean;
+  paused: boolean;
+  ended: boolean;
+  readyState: number;
+  videoWidth: number;
+  videoHeight: number;
+  src: string;
+  textTracks: {
+    kind: string;
+    label: string;
+    language: string;
+    mode: string;
+    cuesCount: number;
+  }[];
+  trackElements: {
+    kind: string;
+    srclang: string;
+    label: string;
+    src: string;
+  }[];
+}
+
+export interface SubtitleDebugTrackInfo {
+  id: string;
+  label: string;
+  lang: string;
+  source: string;
+  loaded: boolean;
+  cuesCount: number;
+}
+
+export interface SubtitleDebugEventInfo {
+  ts: number;
+  kind: string;
+  status: string;
+  httpStatus?: number | undefined;
+  url?: string | undefined;
+  contentType?: string | undefined;
+  bytes?: number | undefined;
+  cuesCount?: number | undefined;
+  links?: string[] | undefined;
+  preview?: string | undefined;
+}
+
+export interface SubtitleDebugFrameReport {
+  frameId: number;
+  frameUrl: string;
+  isTopFrame: boolean;
+  timestamp: number;
+  selectedTrackId: string | null;
+  videos: SubtitleDebugVideoInfo[];
+  tracks: SubtitleDebugTrackInfo[];
+  events: SubtitleDebugEventInfo[];
+}
+
 export interface ExtensionSettingsState {
   smartPauseEnabled: boolean;
   smartPauseDelay: number;
+  notesSortOrder: "asc" | "desc";
   externalNoteGroupMode: "day" | "general";
   tutinServerUrl: string;
   tutinWebUrl: string;
@@ -48,6 +106,7 @@ export interface ExtensionSettingsState {
 const DEFAULT_EXT_SETTINGS: ExtensionSettingsState = {
   smartPauseEnabled: true,
   smartPauseDelay: 4,
+  notesSortOrder: "desc",
   externalNoteGroupMode: "day",
   tutinServerUrl: "http://127.0.0.1:9474",
   tutinWebUrl: "http://localhost:5173",
@@ -191,6 +250,23 @@ export async function selectTabTranscriptTrack(tabId: number, trackId: string): 
   return Boolean(resp?.success);
 }
 
+export function requestTabTranscriptDebug(tabId: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const ch = getChrome();
+    if (!ch?.runtime?.sendMessage) {
+      resolve(false);
+      return;
+    }
+    ch.runtime.sendMessage({ type: "REQUEST_TRANSCRIPT_DEBUG", tabId }, (resp) => {
+      if (ch.runtime?.lastError) {
+        resolve(false);
+        return;
+      }
+      resolve(Boolean((resp as { success?: boolean } | undefined)?.success));
+    });
+  });
+}
+
 export function navigateTabUrl(tabId: number, url: string): void {
   const ch = getChrome();
   ch?.tabs?.update(tabId, { url });
@@ -224,6 +300,10 @@ export function loadExtensionSettings(): Promise<ExtensionSettingsState> {
           typeof items["smartPauseDelay"] === "number" && items["smartPauseDelay"] >= 1
             ? items["smartPauseDelay"]
             : DEFAULT_EXT_SETTINGS.smartPauseDelay,
+        notesSortOrder:
+          items["notesSortOrder"] === "asc" || items["notesSortOrder"] === "desc"
+            ? items["notesSortOrder"]
+            : DEFAULT_EXT_SETTINGS.notesSortOrder,
         externalNoteGroupMode:
           items["externalNoteGroupMode"] === "general" || items["externalNoteGroupMode"] === "day"
             ? items["externalNoteGroupMode"]
