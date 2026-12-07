@@ -71,6 +71,7 @@ import {
   type DubBackgroundMode,
   type DubVoiceEngine,
   type DubVoiceGender,
+  type ExternalNoteGroupMode,
   type ThemeMode,
   type WhisperModelPreset,
 } from "@/lib/app-settings";
@@ -668,6 +669,23 @@ export function SettingsModal({
                       options={[
                         { value: "videos", label: "Videos" },
                         { value: "duration", label: "Duration" },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <div className="space-y-0.5">
+                      <Label className="text-sm font-medium">External notes group</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Default Canvas artboard for unsectioned browser notes
+                      </p>
+                    </div>
+                    <SegmentedControl<ExternalNoteGroupMode>
+                      value={settings.externalNoteGroupMode}
+                      onChange={(v) => updateSetting("externalNoteGroupMode", v)}
+                      options={[
+                        { value: "day", label: "By day" },
+                        { value: "general", label: "General" },
                       ]}
                     />
                   </div>

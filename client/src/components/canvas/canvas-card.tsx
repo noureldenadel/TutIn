@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Clock, CornerDownLeft, Maximize2, Pencil, Trash2 } from "lucide-react";
+import { Clock, CornerDownLeft, ExternalLink, Maximize2, Pencil, Trash2 } from "lucide-react";
 
 import { RichNoteHtmlContent, RichNoteSurface } from "@/components/notes/rich-note-surface";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -385,6 +385,7 @@ export const CanvasCardView = memo(function CanvasCardView({
   lessonCode,
   lessonTooltip,
   externalLessonUrl,
+  isExternalCourse = false,
   selected,
   isEditing,
   isConnectSource,
@@ -414,6 +415,7 @@ export const CanvasCardView = memo(function CanvasCardView({
   lessonCode?: string | undefined;
   lessonTooltip?: string | undefined;
   externalLessonUrl?: string | undefined;
+  isExternalCourse?: boolean | undefined;
   selected: boolean;
   isEditing: boolean;
   isConnectSource: boolean;
@@ -746,7 +748,22 @@ export const CanvasCardView = memo(function CanvasCardView({
           className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/45 px-4 py-2.5 text-xs"
         >
           <div className="flex min-w-0 items-center gap-1.5">
-            {externalLessonUrl ? (
+            {isExternalCourse ? (
+              externalLessonUrl ? (
+                <a
+                  href={externalLessonUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                  title="Open source page"
+                  aria-label="Open source page"
+                  className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  <ExternalLink className="size-3.5 stroke-[1.75]" />
+                </a>
+              ) : null
+            ) : externalLessonUrl ? (
               <a
                 href={externalLessonUrl}
                 target="_blank"

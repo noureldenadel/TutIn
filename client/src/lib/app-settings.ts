@@ -13,6 +13,7 @@ export type AnalyticsRangePreference = "1y" | "3m";
 export type CourseSidebarTab = "playlist" | "notes" | "transcript";
 export type CanvasBoardLayoutMode = "module-rows" | "wrapped-rows" | "masonry";
 export type CanvasArtboardCardLayout = "columns" | "grid" | "single";
+export type ExternalNoteGroupMode = "day" | "general";
 
 export interface CaptionPosition {
   x: number;
@@ -56,6 +57,7 @@ export interface AppSettings {
   canvasBoardLayout: CanvasBoardLayoutMode;
   canvasCardLayout: CanvasArtboardCardLayout;
   canvasColorByModule: boolean;
+  externalNoteGroupMode: ExternalNoteGroupMode;
   onlineCoursesFolder: string;
 }
 
@@ -136,6 +138,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   canvasBoardLayout: "module-rows",
   canvasCardLayout: "columns",
   canvasColorByModule: true,
+  externalNoteGroupMode: "day",
   onlineCoursesFolder: "",
 };
 
@@ -344,6 +347,10 @@ function sanitizeSettings(raw: Partial<AppSettings> | null | undefined): AppSett
       typeof raw.canvasColorByModule === "boolean"
         ? raw.canvasColorByModule
         : DEFAULT_APP_SETTINGS.canvasColorByModule,
+    externalNoteGroupMode:
+      raw.externalNoteGroupMode === "general" || raw.externalNoteGroupMode === "day"
+        ? raw.externalNoteGroupMode
+        : DEFAULT_APP_SETTINGS.externalNoteGroupMode,
     onlineCoursesFolder:
       typeof raw.onlineCoursesFolder === "string" ? raw.onlineCoursesFolder.trim() : "",
   };
@@ -806,6 +813,12 @@ export async function hydrateAppSettingsFromServer(force = false): Promise<AppSe
           : {}),
         ...("captionPosition" in serverData
           ? { captionPosition: sanitizeCaptionPosition(serverData["captionPosition"]) }
+          : {}),
+        ...(serverData["externalNoteGroupMode"] === "day" ||
+        serverData["externalNoteGroupMode"] === "general"
+          ? {
+              externalNoteGroupMode: serverData["externalNoteGroupMode"] as ExternalNoteGroupMode,
+            }
           : {}),
         ...(typeof serverData["onlineCoursesFolder"] === "string"
           ? { onlineCoursesFolder: serverData["onlineCoursesFolder"] }

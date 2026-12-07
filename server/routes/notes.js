@@ -101,6 +101,7 @@ export function syncCourseNotesToVault(courseId) {
                 content: note.content,
                 images,
                 tags: noteTags,
+                sourceUrl: note.source_url || null,
                 createdAt: note.created_at,
                 updatedAt: note.updated_at
             }
@@ -282,6 +283,7 @@ function formatNoteRow(note) {
         courseId: note.course_id,
         createdAt: note.created_at,
         updatedAt: note.updated_at,
+        sourceUrl: note.source_url || undefined,
         images: safeParseJsonArray(note.images),
         tags: safeParseJsonArray(note.tags),
     }
@@ -318,12 +320,12 @@ router.post('/', (req, res) => {
         const now = new Date().toISOString()
         run(`
             INSERT INTO notes (
-                id, video_id, course_id, timestamp, content, images, tags, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, video_id, course_id, timestamp, content, images, tags, source_url, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
             data.id, data.videoId, data.courseId, data.timestamp || 0,
             data.content || '', JSON.stringify(data.images || []),
-            JSON.stringify(data.tags || []), data.createdAt || now, data.updatedAt || now
+            JSON.stringify(data.tags || []), data.sourceUrl || null, data.createdAt || now, data.updatedAt || now
         ])
 
         syncCourseNotesToVault(data.courseId)
@@ -347,7 +349,8 @@ router.put('/:id', (req, res) => {
 
         const fieldMap = {
             timestamp: 'timestamp',
-            content: 'content'
+            content: 'content',
+            sourceUrl: 'source_url'
         }
 
         for (const [key, dbField] of Object.entries(fieldMap)) {

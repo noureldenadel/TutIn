@@ -221,6 +221,7 @@ const LazyImageLightboxModal = lazy(() =>
 
 export function CourseCanvasPage({ course }: { course: Course }) {
   const courseId = String(course.id);
+  const isExternalCourse = isDirectLinkCourse(course);
   const [lessons, setLessons] = useState<CourseLessonItem[]>(() => getCourseLessons(courseId));
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -246,10 +247,17 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       boardLayout: s.canvasBoardLayout,
       cardLayout: s.canvasCardLayout,
       colorByModule: s.canvasColorByModule,
+      isExternalCourse,
     };
   });
   const layoutOptionsRef = useRef(layoutOptions);
   layoutOptionsRef.current = layoutOptions;
+
+  useEffect(() => {
+    setLayoutOptions((prev) =>
+      prev.isExternalCourse === isExternalCourse ? prev : { ...prev, isExternalCourse },
+    );
+  }, [isExternalCourse]);
 
   useEffect(() => {
     const syncLayoutSettings = () => {
@@ -263,6 +271,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
               boardLayout: s.canvasBoardLayout,
               cardLayout: s.canvasCardLayout,
               colorByModule: s.canvasColorByModule,
+              isExternalCourse: prev.isExternalCourse,
             },
       );
     };
@@ -271,6 +280,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   }, []);
 
   const [notes, setNotes] = useState<NoteItem[]>(() => getCourseNotes(courseId));
+  const noteById = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
   const [canvasState, setCanvasState] = useState<CourseCanvasState>(() =>
     reconcileCanvasWithNotes(
       loadCourseCanvas(courseId, lessons),
@@ -620,6 +630,9 @@ export function CourseCanvasPage({ course }: { course: Course }) {
             estimatedHeight,
             pending.html,
             layoutOptionsRef.current.cardLayout,
+            false,
+            false,
+            isExternalCourse,
           );
           if (card.type === "video-note" && card.noteId) {
             updateCourseNoteContent(courseId, card.noteId, pending.html, {
@@ -663,7 +676,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       window.removeEventListener("beforeunload", flush);
       flush();
     };
-  }, [camera, courseId]);
+  }, [camera, courseId, isExternalCourse]);
 
   const syncRevertedVideoNoteContents = useCallback(
     (prevCards: CanvasCard[], nextCards: CanvasCard[]) => {
@@ -874,6 +887,9 @@ export function CourseCanvasPage({ course }: { course: Course }) {
             estimatedHeight,
             html,
             layoutOptionsRef.current.cardLayout,
+            false,
+            false,
+            isExternalCourse,
           ),
         );
       } else if (contentChanged) {
@@ -895,7 +911,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         setNotes(nextNotes);
       }
     },
-    [commitCanvasState, courseId, pushHistorySnapshot],
+    [commitCanvasState, courseId, isExternalCourse, pushHistorySnapshot],
   );
 
   const commitPendingEdit = useCallback(() => {
@@ -929,13 +945,14 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           layoutOptionsRef.current.cardLayout,
           false,
           true,
+          isExternalCourse,
         );
       });
     }
     editSessionRef.current = null;
     setEditingCardId(null);
     window.getSelection()?.removeAllRanges();
-  }, [commitCanvasState, persistCardDraft]);
+  }, [commitCanvasState, isExternalCourse, persistCardDraft]);
 
   const startEditingCard = useCallback(
     (cardId: string) => {
@@ -1326,7 +1343,12 @@ export function CourseCanvasPage({ course }: { course: Course }) {
 
       let createdGroupId: string | null = null;
       applyWithUndo((prev) => {
-        const result = groupSelectionIntoArtboard(prev, targetCardIds);
+        const result = groupSelectionIntoArtboard(
+          prev,
+          targetCardIds,
+          "New group",
+          isExternalCourse,
+        );
         if (!result) return prev;
         createdGroupId = result.group.id;
         return result.nextState;
@@ -1343,7 +1365,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         setRenameGroupSignal((prev) => ({ groupId: createdGroupId!, seq: (prev?.seq ?? 0) + 1 }));
       }
     },
-    [applyWithUndo, commitPendingEdit],
+    [applyWithUndo, commitPendingEdit, isExternalCourse],
   );
 
   const restoreNoteToCanvas = useCallback(
@@ -1403,7 +1425,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           cards: nextCards,
           strokes: nextStrokes,
           dismissedNoteIds: nextDismissed,
-          edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, prev.edges),
+          edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, prev.edges, isExternalCourse),
         };
       });
 
@@ -1443,7 +1465,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         });
       }
     },
-    [applyWithUndo, handleUndo, resetEditSession],
+    [applyWithUndo, handleUndo, isExternalCourse, resetEditSession],
   );
 
   const deleteCardsByIds = useCallback(
@@ -1694,7 +1716,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         pushHistorySnapshot(gesture.snapshotBefore);
         if (gesture.groupOrigPositions.size === 0 && gesture.cardOrigPositions.size > 0) {
           const movedIds = new Set(gesture.cardOrigPositions.keys());
-          commitCanvasState((prev) => applyCardDropMembership(prev, movedIds));
+          commitCanvasState((prev) => applyCardDropMembership(prev, movedIds, isExternalCourse));
         }
       }
       if (resizeGestureRef.current?.changed) {
@@ -1737,6 +1759,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
     handleRedo,
     handleUndo,
     insertCustomArtboard,
+    isExternalCourse,
     pushHistorySnapshot,
     selectTool,
     startEditingCard,
@@ -2420,7 +2443,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         pushHistorySnapshot(gesture.snapshotBefore);
         if (gesture.groupOrigPositions.size === 0 && gesture.cardOrigPositions.size > 0) {
           const movedIds = new Set(gesture.cardOrigPositions.keys());
-          commitCanvasState((prev) => applyCardDropMembership(prev, movedIds));
+          commitCanvasState((prev) => applyCardDropMembership(prev, movedIds, isExternalCourse));
         }
       } else if (gesture.originKind === "card") {
         const clickedCard = stateRef.current.cards.find((c) => c.id === gesture.primaryId);
@@ -2697,10 +2720,10 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   const handleTidyGroup = useCallback(
     (groupId: string) => {
       applyWithUndo((prev) =>
-        tidyVideoArtboard(prev, groupId, layoutOptionsRef.current.cardLayout),
+        tidyVideoArtboard(prev, groupId, layoutOptionsRef.current.cardLayout, isExternalCourse),
       );
     },
-    [applyWithUndo],
+    [applyWithUndo, isExternalCourse],
   );
 
   const handleDeleteSingleGroup = useCallback(
@@ -2762,10 +2785,17 @@ export function CourseCanvasPage({ course }: { course: Course }) {
   const handleFitCardDimensions = useCallback(
     (cardId: string, nextWidth: number, nextHeight: number) => {
       applyWithUndo((prev) =>
-        resizeCardToFit(prev, cardId, nextWidth, nextHeight, layoutOptionsRef.current.cardLayout),
+        resizeCardToFit(
+          prev,
+          cardId,
+          nextWidth,
+          nextHeight,
+          layoutOptionsRef.current.cardLayout,
+          isExternalCourse,
+        ),
       );
     },
-    [applyWithUndo],
+    [applyWithUndo, isExternalCourse],
   );
 
   const handleCommitCardHtml = useCallback(
@@ -2787,10 +2817,12 @@ export function CourseCanvasPage({ course }: { course: Course }) {
           undefined,
           layoutOptionsRef.current.cardLayout,
           isEditingThisCard,
+          false,
+          isExternalCourse,
         ),
       );
     },
-    [commitCanvasState],
+    [commitCanvasState, isExternalCourse],
   );
 
   const handleDeleteSingleCard = useCallback(
@@ -2842,7 +2874,9 @@ export function CourseCanvasPage({ course }: { course: Course }) {
       });
       const cardLabel =
         card.originLessonIdx !== undefined
-          ? `${formatCanvasLessonCode(lessons, card.originLessonIdx)} · ${formatTimestamp(card.timestamp ?? 0)}`
+          ? isExternalCourse
+            ? lessons[card.originLessonIdx]?.title || "Note"
+            : `${formatCanvasLessonCode(lessons, card.originLessonIdx)} · ${formatTimestamp(card.timestamp ?? 0)}`
           : card.caption || "Image";
       setContextMenu({
         kind: "cards",
@@ -2854,7 +2888,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         onOpenImage: (src) => setLightboxImage({ src, label: cardLabel }),
       });
     },
-    [lessons],
+    [isExternalCourse, lessons],
   );
 
   const handleOpenCardLightbox = useCallback(
@@ -2864,11 +2898,13 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         src,
         label:
           card.originLessonIdx !== undefined
-            ? `${formatCanvasLessonCode(lessons, card.originLessonIdx)} · ${formatTimestamp(card.timestamp ?? 0)}`
+            ? isExternalCourse
+              ? lessons[card.originLessonIdx]?.title || "Note"
+              : `${formatCanvasLessonCode(lessons, card.originLessonIdx)} · ${formatTimestamp(card.timestamp ?? 0)}`
             : card.caption || "Image",
       });
     },
-    [lessons],
+    [isExternalCourse, lessons],
   );
 
   const handleUpdateImageCaption = useCallback(
@@ -3170,13 +3206,19 @@ export function CourseCanvasPage({ course }: { course: Course }) {
             const lessonTooltip = lessonItem
               ? `${lessonItem.moduleTitle} — ${lessonItem.title}`
               : undefined;
-            const externalLessonUrl =
-              lessonItem?.url &&
-              /^https?:\/\//i.test(lessonItem.url) &&
-              !lessonItem.filePath &&
-              !lessonItem.youtubeId
-                ? lessonItem.url
+            const noteSourceUrl =
+              card.noteId && noteById.get(card.noteId)?.sourceUrl
+                ? noteById.get(card.noteId)!.sourceUrl
                 : undefined;
+            const externalLessonUrl =
+              noteSourceUrl && /^https?:\/\//i.test(noteSourceUrl.trim())
+                ? noteSourceUrl.trim()
+                : lessonItem?.url &&
+                    /^https?:\/\//i.test(lessonItem.url) &&
+                    !lessonItem.filePath &&
+                    !lessonItem.youtubeId
+                  ? lessonItem.url
+                  : undefined;
 
             return (
               <CanvasCardView
@@ -3186,6 +3228,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
                 lessonCode={lessonCode}
                 lessonTooltip={lessonTooltip}
                 externalLessonUrl={externalLessonUrl}
+                isExternalCourse={isExternalCourse}
                 selected={selectedCardIds.has(card.id)}
                 isEditing={editingCardId === card.id}
                 isConnectSource={connectingFrom?.cardId === card.id}
@@ -3287,6 +3330,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
         notes={notes}
         cards={canvasState.cards}
         lessons={lessons}
+        isExternalCourse={isExternalCourse}
         dismissedNoteIds={canvasState.dismissedNoteIds}
         onFocusCard={focusCard}
         onRestoreNote={restoreNoteToCanvas}
@@ -3348,7 +3392,7 @@ export function CourseCanvasPage({ course }: { course: Course }) {
             toast("Returned to lesson artboard");
           }}
           onTidyCards={(cardIds) => {
-            applyWithUndo((prev) => tidySelectedCards(prev, cardIds));
+            applyWithUndo((prev) => tidySelectedCards(prev, cardIds, isExternalCourse));
             toast("Selection tidied");
           }}
           onDeleteSelection={(groupIds, cardIds) =>
@@ -3368,7 +3412,12 @@ export function CourseCanvasPage({ course }: { course: Course }) {
             applyWithUndo((prev) =>
               groupIds.reduce(
                 (nextState, id) =>
-                  tidyVideoArtboard(nextState, id, layoutOptionsRef.current.cardLayout),
+                  tidyVideoArtboard(
+                    nextState,
+                    id,
+                    layoutOptionsRef.current.cardLayout,
+                    isExternalCourse,
+                  ),
                 prev,
               ),
             );

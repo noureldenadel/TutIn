@@ -19,11 +19,12 @@
 > [!IMPORTANT]
 > **Public Beta (`9.0.0-beta`):** TutIn is in active v9 Beta while keeping your courses, SQLite database, notes, and `.tutin/` vaults **100% local on your machine**. See [`CHANGELOG.md`](./CHANGELOG.md) for everything new since `v8.0 Beta`.
 
-<!-- Screenshot slot: export showcase to docs/screenshots/hero-workspace.png and uncomment:
 <p align="center">
-  <img src="./docs/screenshots/hero-workspace.png" alt="TutIn v9.0 Beta Workspace" width="100%" />
+  <img src="./docs/screenshots/tutin-showcase.gif" alt="TutIn v9.0 Beta Animated Showcase" width="100%" />
 </p>
--->
+<p align="center">
+  <sub>Animated product walkthrough · <a href="./docs/screenshots/tutin-showcase.mp4">Watch 60 FPS MP4</a></sub>
+</p>
 
 ---
 
@@ -45,12 +46,14 @@ Video courses live scattered across folders, YouTube playlists, and cloud drives
 | **Browser Extension Companion** | Chrome MV3 Side Panel (`Notes \| Transcript`) and blur-free in-player controls (`Speed`, `Side panel`, `Screenshot`) for external course sites (Udemy, Coursera, YouTube, etc.). Auto-matches courses, syncs notes and screenshots directly to Web TutIn's `/canvas/:courseId` Lesson Artboards, and streams timed captions offline. |
 | **Learning OS & Privacy** | Multi-course prerequisite Roadmaps, calendar Watch History, tag-weighted Statistics & streaks, single Neutral OKLCH theme (`Light`/`Dark`/`System`), and full JSON workspace export/import. |
 
-<!-- Screenshot slots: add exported PNGs under docs/screenshots/ and uncomment when ready:
 <p align="center">
   <img src="./docs/screenshots/player-notes.png" alt="TutIn Study Player and Rich Notes" width="49%" />
   <img src="./docs/screenshots/course-canvas.png" alt="TutIn 2D Course Notes Canvas" width="49%" />
 </p>
--->
+<p align="center">
+  <img src="./docs/screenshots/hero-workspace.png" alt="TutIn Library Workspace" width="49%" />
+  <img src="./docs/screenshots/extension-companion.png" alt="TutIn Companion Chrome Extension" width="49%" />
+</p>
 
 ---
 

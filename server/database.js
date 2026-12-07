@@ -369,6 +369,7 @@ function migration001() {
             content TEXT DEFAULT '',
             images TEXT DEFAULT '[]',
             tags TEXT DEFAULT '[]',
+            source_url TEXT,
             created_at TEXT,
             updated_at TEXT,
             FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE CASCADE,
@@ -587,6 +588,7 @@ function migration007() {
     ensureColumn('canvas_edges', 'to_side', 'TEXT')
     ensureColumn('canvas_edges', 'style', "TEXT DEFAULT 'solid'")
     ensureColumn('canvas_edges', 'label', 'TEXT')
+    ensureColumn('notes', 'source_url', 'TEXT')
 
     const statements = [
         `CREATE TABLE IF NOT EXISTS canvas_groups (

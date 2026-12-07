@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { LocateFixed, Plus, Search, X } from "lucide-react";
+import { ExternalLink, LocateFixed, Plus, Search, X } from "lucide-react";
 
 import { formatTimestamp, type CourseLessonItem } from "@/lib/course-lessons";
 import { stripHtmlToText, type NoteItem } from "@/lib/course-notes";
@@ -13,6 +13,7 @@ export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
   notes,
   cards,
   lessons,
+  isExternalCourse = false,
   dismissedNoteIds,
   onFocusCard,
   onRestoreNote,
@@ -22,6 +23,7 @@ export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
   notes: NoteItem[];
   cards: CanvasCard[];
   lessons: CourseLessonItem[];
+  isExternalCourse?: boolean | undefined;
   dismissedNoteIds: string[];
   onFocusCard: (cardId: string) => void;
   onRestoreNote: (noteId: string) => void;
@@ -72,9 +74,11 @@ export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
       .map(([lessonIdx, group]) => ({
         lessonIdx,
         lesson: group.lesson,
-        items: group.items.sort((a, b) => a.timestamp - b.timestamp),
+        items: group.items.sort((a, b) =>
+          isExternalCourse ? a.createdAt - b.createdAt : a.timestamp - b.timestamp,
+        ),
       }));
-  }, [notes, cardByNoteId, dismissedSet, filter, query, lessons]);
+  }, [notes, cardByNoteId, dismissedSet, filter, query, lessons, isExternalCourse]);
 
   if (!open) return null;
 
@@ -140,11 +144,12 @@ export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
           groupedLessons.map(({ lessonIdx, lesson, items }) => (
             <div key={lessonIdx} className="space-y-1.5">
               <p
-                title={lesson?.moduleTitle}
+                title={isExternalCourse ? undefined : lesson?.moduleTitle}
                 className="truncate px-1 text-[11px] font-semibold text-muted-foreground"
               >
-                {formatCanvasLessonCode(lessons, lessonIdx)} ·{" "}
-                {lesson?.title ?? `Lesson ${lessonIdx + 1}`}
+                {isExternalCourse
+                  ? (lesson?.title ?? "General")
+                  : `${formatCanvasLessonCode(lessons, lessonIdx)} · ${lesson?.title ?? `Lesson ${lessonIdx + 1}`}`}
               </p>
 
               {items.map((note) => {
@@ -157,6 +162,10 @@ export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
                     : card.membershipState === "reassigned"
                       ? "Moved"
                       : null;
+                const safeSourceUrl =
+                  isExternalCourse && note.sourceUrl && /^https?:\/\//i.test(note.sourceUrl.trim())
+                    ? note.sourceUrl.trim()
+                    : null;
 
                 return (
                   <div
@@ -164,16 +173,32 @@ export const CanvasNotesDrawer = memo(function CanvasNotesDrawer({
                     className="flex items-start justify-between gap-2 rounded-lg bg-secondary/45 p-2.5 transition-colors hover:bg-secondary/75"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="rounded-sm bg-primary-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
-                          {formatTimestamp(note.timestamp)}
-                        </span>
-                        {statusLabel && (
-                          <span className="rounded-sm bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            {statusLabel}
-                          </span>
-                        )}
-                      </div>
+                      {(!isExternalCourse || safeSourceUrl || statusLabel) && (
+                        <div className="flex items-center gap-1.5">
+                          {!isExternalCourse && (
+                            <span className="rounded-sm bg-primary-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-primary">
+                              {formatTimestamp(note.timestamp)}
+                            </span>
+                          )}
+                          {safeSourceUrl && (
+                            <a
+                              href={safeSourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Open source page"
+                              aria-label="Open source page"
+                              className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+                            >
+                              <ExternalLink className="size-3 stroke-[1.75]" />
+                            </a>
+                          )}
+                          {statusLabel && (
+                            <span className="rounded-sm bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                              {statusLabel}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <p className="line-clamp-2 text-xs leading-4 text-foreground">
                         {stripHtmlToText(note.content) || "[Screenshot note]"}
                       </p>

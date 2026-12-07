@@ -39,6 +39,7 @@ export interface TranscriptBridgeState {
 export interface ExtensionSettingsState {
   smartPauseEnabled: boolean;
   smartPauseDelay: number;
+  externalNoteGroupMode: "day" | "general";
   tutinServerUrl: string;
   tutinWebUrl: string;
   siteCourseBindings: Record<string, string>;
@@ -47,6 +48,7 @@ export interface ExtensionSettingsState {
 const DEFAULT_EXT_SETTINGS: ExtensionSettingsState = {
   smartPauseEnabled: true,
   smartPauseDelay: 4,
+  externalNoteGroupMode: "day",
   tutinServerUrl: "http://127.0.0.1:9474",
   tutinWebUrl: "http://localhost:5173",
   siteCourseBindings: {},
@@ -222,6 +224,10 @@ export function loadExtensionSettings(): Promise<ExtensionSettingsState> {
           typeof items["smartPauseDelay"] === "number" && items["smartPauseDelay"] >= 1
             ? items["smartPauseDelay"]
             : DEFAULT_EXT_SETTINGS.smartPauseDelay,
+        externalNoteGroupMode:
+          items["externalNoteGroupMode"] === "general" || items["externalNoteGroupMode"] === "day"
+            ? items["externalNoteGroupMode"]
+            : DEFAULT_EXT_SETTINGS.externalNoteGroupMode,
         tutinServerUrl:
           typeof items["tutinServerUrl"] === "string" && items["tutinServerUrl"]
             ? items["tutinServerUrl"].replace(/\/+$/, "")

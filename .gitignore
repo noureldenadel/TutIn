@@ -87,5 +87,8 @@ docs/*.resolved
 docs/notes.md
 docs/showcase.psd
 
+# Local showcase video studio
+showcase-studio/
+
 # mine
 mynotes.md

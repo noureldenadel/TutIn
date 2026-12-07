@@ -103,6 +103,7 @@ const EMPTY_TAB_META: ActiveTabMetadata = {
 const DEFAULT_SETTINGS: ExtensionSettingsState = {
   smartPauseEnabled: true,
   smartPauseDelay: 4,
+  externalNoteGroupMode: "day",
   tutinServerUrl: "http://127.0.0.1:9474",
   tutinWebUrl: "http://localhost:5173",
   siteCourseBindings: {},
@@ -147,10 +148,22 @@ export function SidePanelApp() {
     const onMediaChange = () => applyTheme();
     media.addEventListener("change", onMediaChange);
 
-    void apiRequest<{ theme?: string }>("/api/settings").then((res) => {
-      if (!active || !res.ok || !res.data?.theme) return;
-      configuredTheme = res.data.theme;
-      applyTheme();
+    void apiRequest<{
+      theme?: string;
+      externalNoteGroupMode?: unknown;
+      appSettings?: { externalNoteGroupMode?: unknown };
+    }>("/api/settings").then((res) => {
+      if (!active || !res.ok || !res.data) return;
+      if (res.data.theme) {
+        configuredTheme = res.data.theme;
+        applyTheme();
+      }
+      const serverGroupMode =
+        res.data.externalNoteGroupMode ?? res.data.appSettings?.externalNoteGroupMode;
+      if (serverGroupMode === "day" || serverGroupMode === "general") {
+        setSettings((prev) => ({ ...prev, externalNoteGroupMode: serverGroupMode }));
+        void saveExtensionSettings({ externalNoteGroupMode: serverGroupMode });
+      }
     });
 
     return () => {
@@ -208,6 +221,7 @@ export function SidePanelApp() {
       if (
         changes["smartPauseEnabled"] ||
         changes["smartPauseDelay"] ||
+        changes["externalNoteGroupMode"] ||
         changes["tutinServerUrl"] ||
         changes["tutinWebUrl"] ||
         changes["siteCourseBindings"]
@@ -583,6 +597,43 @@ export function SidePanelApp() {
                   >
                     <Plus className="size-3" />
                   </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-2.5">
+                <span className="text-xs text-foreground">Default group</span>
+                <div
+                  role="group"
+                  aria-label="Default group"
+                  className="flex items-center rounded-lg bg-secondary/75 p-0.5 text-[11px] font-medium"
+                >
+                  {(
+                    [
+                      ["day", "By day"],
+                      ["general", "General"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        void updateSettingsPatch({ externalNoteGroupMode: mode });
+                        void apiRequest("/api/settings", {
+                          method: "PUT",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ externalNoteGroupMode: mode }),
+                        });
+                      }}
+                      className={cn(
+                        "rounded-sm px-2 py-1 transition-colors",
+                        settings.externalNoteGroupMode === mode
+                          ? "bg-card text-foreground shadow-card dark:bg-accent"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
 

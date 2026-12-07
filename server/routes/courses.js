@@ -800,20 +800,20 @@ router.post('/:id/hydrate-vault', (req, res) => {
                             run(`
                                 UPDATE notes SET 
                                     video_id = ?, timestamp = ?, content = ?, 
-                                    images = ?, tags = ?, updated_at = ?
+                                    images = ?, tags = ?, source_url = ?, updated_at = ?
                                 WHERE id = ? AND course_id = ?
                             `, [
                                 matchedVideo.id, note.timestamp || 0, rewrittenContent,
-                                imagesJson, tagsJson, note.updatedAt || now, targetNoteId, id
+                                imagesJson, tagsJson, note.sourceUrl || null, note.updatedAt || now, targetNoteId, id
                             ])
                         } else {
                             run(`
                                 INSERT INTO notes (
-                                    id, video_id, course_id, timestamp, content, images, tags, created_at, updated_at
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    id, video_id, course_id, timestamp, content, images, tags, source_url, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             `, [
                                 targetNoteId, matchedVideo.id, id, note.timestamp || 0,
-                                rewrittenContent, imagesJson, tagsJson,
+                                rewrittenContent, imagesJson, tagsJson, note.sourceUrl || null,
                                 note.createdAt || now, note.updatedAt || now
                             ])
                         }
@@ -1069,10 +1069,14 @@ function normalizeExternalLessonUrl(rawUrl) {
 
 router.post('/:id/external-lesson', (req, res) => {
     const courseId = req.params.id
-    const { url, title } = req.body ?? {}
+    const { sectionKey, title, url } = req.body ?? {}
+    const cleanSectionKey = String(sectionKey || '').trim()
+    const cleanTitle = String(title || '').trim()
     const normalizedUrl = normalizeExternalLessonUrl(url)
-    if (!normalizedUrl) {
-        return res.status(400).json({ error: 'Lesson URL is required' })
+    const isNamedSection = Boolean(cleanSectionKey || cleanTitle)
+
+    if (!isNamedSection && !normalizedUrl) {
+        return res.status(400).json({ error: 'Section title or URL is required' })
     }
 
     try {
@@ -1082,30 +1086,51 @@ router.post('/:id/external-lesson', (req, res) => {
         }
 
         const existingVideos = getAll(
-            'SELECT id, course_id, module_id, title, url, "order" FROM videos WHERE course_id = ? ORDER BY "order" ASC',
+            'SELECT id, course_id, module_id, title, file_name, url, "order" FROM videos WHERE course_id = ? ORDER BY "order" ASC',
             [courseId]
         )
 
-        const cleanTitle = String(title || '').trim()
-        const matched = existingVideos.find((v) => v.url && normalizeExternalLessonUrl(v.url) === normalizedUrl)
-        if (matched) {
-            let finalTitle = matched.title
-            if (cleanTitle && (!matched.title || matched.title === course.title || /^Lesson \d+$/i.test(matched.title))) {
-                run('UPDATE videos SET title = ? WHERE id = ?', [cleanTitle, matched.id])
-                finalTitle = cleanTitle
-                syncCourseVaultMetadata(courseId)
-            }
-            return res.json({
-                created: false,
-                video: {
-                    id: matched.id,
-                    courseId: matched.course_id,
-                    moduleId: matched.module_id,
-                    title: finalTitle,
-                    url: matched.url || normalizedUrl,
-                    order: matched.order || 0
+        if (isNamedSection) {
+            const lowerTitle = cleanTitle.toLowerCase()
+            const matchedSection = existingVideos.find((v) => {
+                if (cleanSectionKey && String(v.file_name || '').trim() === cleanSectionKey) {
+                    return true
                 }
+                if (lowerTitle && String(v.title || '').trim().toLowerCase() === lowerTitle) {
+                    return true
+                }
+                return false
             })
+
+            if (matchedSection) {
+                return res.json({
+                    created: false,
+                    video: {
+                        id: matchedSection.id,
+                        courseId: matchedSection.course_id,
+                        moduleId: matchedSection.module_id,
+                        title: matchedSection.title,
+                        sectionKey: matchedSection.file_name || cleanSectionKey,
+                        url: matchedSection.url || normalizedUrl,
+                        order: matchedSection.order || 0
+                    }
+                })
+            }
+        } else {
+            const matched = existingVideos.find((v) => v.url && normalizeExternalLessonUrl(v.url) === normalizedUrl)
+            if (matched) {
+                return res.json({
+                    created: false,
+                    video: {
+                        id: matched.id,
+                        courseId: matched.course_id,
+                        moduleId: matched.module_id,
+                        title: matched.title,
+                        url: matched.url || normalizedUrl,
+                        order: matched.order || 0
+                    }
+                })
+            }
         }
 
         const now = new Date().toISOString()
@@ -1118,7 +1143,7 @@ router.post('/:id/external-lesson', (req, res) => {
             run(
                 `INSERT INTO modules (id, course_id, title, "order", total_duration, total_videos, completed_videos, date_added)
                  VALUES (?, ?, ?, 0, 0, 0, 0, ?)`,
-                [moduleId, courseId, 'Lessons', now]
+                [moduleId, courseId, isNamedSection ? 'Sections' : 'Lessons', now]
             )
             targetModule = { id: moduleId }
         }
@@ -1128,14 +1153,14 @@ router.post('/:id/external-lesson', (req, res) => {
             [courseId]
         )
         const nextOrder = (Number.isFinite(Number(maxOrderRow?.maxOrder)) ? Number(maxOrderRow.maxOrder) : -1) + 1
-        const lessonTitle = cleanTitle || `Lesson ${nextOrder + 1}`
+        const lessonTitle = cleanTitle || (isNamedSection ? 'General' : `Lesson ${nextOrder + 1}`)
         const videoId = `vid_ext_${crypto.randomBytes(6).toString('hex')}`
 
         run(
             `INSERT INTO videos (
                 id, course_id, module_id, title, file_name, file_path, duration, "order", url
-            ) VALUES (?, ?, ?, ?, '', '', 0, ?, ?)`,
-            [videoId, courseId, targetModule.id, lessonTitle, nextOrder, normalizedUrl]
+            ) VALUES (?, ?, ?, ?, ?, '', 0, ?, ?)`,
+            [videoId, courseId, targetModule.id, lessonTitle, cleanSectionKey, nextOrder, normalizedUrl]
         )
 
         syncCourseVaultMetadata(courseId)
@@ -1147,6 +1172,7 @@ router.post('/:id/external-lesson', (req, res) => {
                 courseId,
                 moduleId: targetModule.id,
                 title: lessonTitle,
+                sectionKey: cleanSectionKey,
                 url: normalizedUrl,
                 order: nextOrder
             }

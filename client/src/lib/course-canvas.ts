@@ -122,6 +122,7 @@ export interface CanvasLayoutOptions {
   boardLayout: CanvasBoardLayoutMode;
   cardLayout: CanvasArtboardCardLayout;
   colorByModule: boolean;
+  isExternalCourse?: boolean | undefined;
 }
 
 export const DEFAULT_CANVAS_LAYOUT_OPTIONS: CanvasLayoutOptions = {
@@ -189,8 +190,15 @@ export function formatCanvasLessonCode(lessons: CourseLessonItem[], lessonIdx: n
   return `L${lessonIdx + 1}`;
 }
 
-export function formatCanvasArtboardTitle(lessons: CourseLessonItem[], lessonIdx: number): string {
+export function formatCanvasArtboardTitle(
+  lessons: CourseLessonItem[],
+  lessonIdx: number,
+  isExternalCourse = false,
+): string {
   const lesson = lessons[lessonIdx];
+  if (isExternalCourse) {
+    return lesson?.title || "General";
+  }
   if (!lesson) return `Lesson ${lessonIdx + 1}`;
   return `${formatCanvasLessonCode(lessons, lessonIdx)} · ${lesson.title}`;
 }
@@ -813,6 +821,7 @@ export function layoutCardsInArtboard(
   group: CanvasGroup,
   cards: CanvasCard[],
   cardLayout: CanvasArtboardCardLayout = DEFAULT_CANVAS_LAYOUT_OPTIONS.cardLayout,
+  isExternalCourse = false,
 ): void {
   const inGroup = cards.filter((c) => c.groupId === group.id);
   if (inGroup.length === 0) {
@@ -833,9 +842,11 @@ export function layoutCardsInArtboard(
           c.membershipState === "auto",
       )
       .sort((a, b) => {
-        const ta = a.timestamp ?? 0;
-        const tb = b.timestamp ?? 0;
-        if (ta !== tb) return ta - tb;
+        if (!isExternalCourse) {
+          const ta = a.timestamp ?? 0;
+          const tb = b.timestamp ?? 0;
+          if (ta !== tb) return ta - tb;
+        }
         return a.createdAt - b.createdAt;
       });
     const autoSet = new Set(autoVideoCards);
@@ -1036,13 +1047,14 @@ export function createVideoArtboardGroup(
     y = slot.y;
   }
 
+  const isExternal = Boolean(layoutOptions.isExternalCourse);
   const created: CanvasGroup = {
     id: getVideoArtboardId(lessonIdx, courseId),
     type: "video-artboard",
     lessonIdx,
     videoId: lesson?.lessonId,
-    title: formatCanvasArtboardTitle(lessons, lessonIdx),
-    subtitle: lesson?.moduleTitle || lesson?.duration,
+    title: formatCanvasArtboardTitle(lessons, lessonIdx, isExternal),
+    subtitle: isExternal ? undefined : lesson?.moduleTitle || lesson?.duration,
     x,
     y,
     width: newWidth,
@@ -1060,7 +1072,9 @@ export function createVideoArtboardGroup(
 export function buildAutoChronoEdgesForGroup(
   group: CanvasGroup,
   cards: CanvasCard[],
+  isExternalCourse = false,
 ): CanvasEdge[] {
+  if (isExternalCourse) return [];
   if (group.type !== "video-artboard" || group.lessonIdx === undefined) return [];
   const eligible = cards
     .filter(
@@ -1111,12 +1125,16 @@ export function rebuildAllAutoChronoEdges(
   groups: CanvasGroup[],
   cards: CanvasCard[],
   existingEdges: CanvasEdge[],
+  isExternalCourse = false,
 ): CanvasEdge[] {
   const validCardIds = new Set(cards.map((c) => c.id));
   const manualEdges = existingEdges.filter(
     (e) => e.edgeKind === "manual" && validCardIds.has(e.fromId) && validCardIds.has(e.toId),
   );
-  const autoEdges = groups.flatMap((group) => buildAutoChronoEdgesForGroup(group, cards));
+  if (isExternalCourse) return manualEdges;
+  const autoEdges = groups.flatMap((group) =>
+    buildAutoChronoEdgesForGroup(group, cards, isExternalCourse),
+  );
   return [...manualEdges, ...autoEdges];
 }
 
@@ -1243,16 +1261,36 @@ export function reconcileCanvasWithNotes(
   const expandedGroupIds = new Set<string>();
   const now = Date.now();
 
+  const isExternal = Boolean(layoutOptions.isExternalCourse);
+
   // Upgrade legacy auto-generated "L{n} · Title" Artboard headers to module-aware "M{m}L{l} · Title"
+  // or strip legacy prefixes for external-link section artboards.
   for (const g of base.groups) {
     if (g.type !== "video-artboard" || g.lessonIdx === undefined) continue;
     const lesson = lessons[g.lessonIdx];
     if (lesson) {
-      if (!g.subtitle || g.subtitle === lesson.duration) {
-        g.subtitle = lesson.moduleTitle || lesson.duration;
-      }
-      if (/^(?:L\d+\s*(?:·|Â·|-)\s*|Lesson \d+$)/.test(g.title)) {
-        g.title = formatCanvasArtboardTitle(lessons, g.lessonIdx);
+      if (isExternal) {
+        if (
+          g.subtitle === "Lessons" ||
+          g.subtitle === "Sections" ||
+          g.subtitle === lesson.duration
+        ) {
+          g.subtitle = undefined;
+        }
+        const prefixedTitle = formatCanvasArtboardTitle(lessons, g.lessonIdx, false);
+        if (
+          g.title === prefixedTitle ||
+          /^(?:(?:M\d+)?L\d+\s*(?:·|Â·|-)\s*|Lesson \d+$)/.test(g.title)
+        ) {
+          g.title = formatCanvasArtboardTitle(lessons, g.lessonIdx, true);
+        }
+      } else {
+        if (!g.subtitle || g.subtitle === lesson.duration) {
+          g.subtitle = lesson.moduleTitle || lesson.duration;
+        }
+        if (/^(?:L\d+\s*(?:·|Â·|-)\s*|Lesson \d+$)/.test(g.title)) {
+          g.title = formatCanvasArtboardTitle(lessons, g.lessonIdx, false);
+        }
       }
     }
   }
@@ -1319,7 +1357,7 @@ export function reconcileCanvasWithNotes(
   // Sort notes consistently so fresh columns populate chronologically
   const sortedNotes = [...notes].sort((a, b) => {
     if (a.lessonIdx !== b.lessonIdx) return a.lessonIdx - b.lessonIdx;
-    if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+    if (!isExternal && a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
     return a.createdAt - b.createdAt;
   });
 
@@ -1504,7 +1542,7 @@ export function reconcileCanvasWithNotes(
     if (group) {
       const prevW = group.width;
       const prevH = group.height;
-      layoutCardsInArtboard(group, base.cards, layoutOptions.cardLayout);
+      layoutCardsInArtboard(group, base.cards, layoutOptions.cardLayout, isExternal);
       if (group.width > prevW || group.height > prevH) {
         expandedGroupIds.add(group.id);
       }
@@ -1515,7 +1553,7 @@ export function reconcileCanvasWithNotes(
   if (expandedGroupIds.size > 0) {
     resolveArtboardOverlaps(expandedGroupIds, base.groups, base.cards, base.strokes);
   }
-  base.edges = rebuildAllAutoChronoEdges(base.groups, base.cards, base.edges);
+  base.edges = rebuildAllAutoChronoEdges(base.groups, base.cards, base.edges, isExternal);
   base.lastSyncRevision = Math.max(base.lastSyncRevision, syncRevision);
   return base;
 }
@@ -1567,6 +1605,7 @@ export function resolveCardGroupAtDrop(
 export function applyCardDropMembership(
   state: CourseCanvasState,
   movedCardIds: Set<string>,
+  isExternalCourse = false,
 ): CourseCanvasState {
   const nextGroups = state.groups.map((g) => ({ ...g }));
   const nextCards = state.cards.map((c) => {
@@ -1642,7 +1681,7 @@ export function applyCardDropMembership(
     groups: nextGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
+    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
   };
 }
 
@@ -1654,6 +1693,7 @@ export function applyCardHeightUpdate(
   cardLayout: CanvasArtboardCardLayout = DEFAULT_CANVAS_LAYOUT_OPTIONS.cardLayout,
   deferReflow = false,
   forceReflow = false,
+  isExternalCourse = false,
 ): CourseCanvasState {
   const target = state.cards.find((c) => c.id === cardId);
   if (!target) return state;
@@ -1684,7 +1724,7 @@ export function applyCardHeightUpdate(
     if (group && group.type === "video-artboard" && group.layoutMode === "auto") {
       const prevW = group.width;
       const prevH = group.height;
-      layoutCardsInArtboard(group, nextCards, cardLayout);
+      layoutCardsInArtboard(group, nextCards, cardLayout, isExternalCourse);
       if (group.width > prevW || group.height > prevH) {
         expandedIds.push(group.id);
       }
@@ -1712,7 +1752,7 @@ export function applyCardHeightUpdate(
     strokes: nextStrokes,
     edges:
       expandedIds.length > 0
-        ? rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges)
+        ? rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse)
         : state.edges,
   };
 }
@@ -1727,6 +1767,7 @@ export function resizeCardToFit(
   nextWidth: number,
   nextHeight: number,
   cardLayout: CanvasArtboardCardLayout = DEFAULT_CANVAS_LAYOUT_OPTIONS.cardLayout,
+  isExternalCourse = false,
 ): CourseCanvasState {
   const target = state.cards.find((c) => c.id === cardId);
   if (!target) return state;
@@ -1759,7 +1800,7 @@ export function resizeCardToFit(
     if (group && group.type === "video-artboard" && group.layoutMode === "auto") {
       const prevW = group.width;
       const prevH = group.height;
-      layoutCardsInArtboard(group, nextCards, cardLayout);
+      layoutCardsInArtboard(group, nextCards, cardLayout, isExternalCourse);
       if (group.width > prevW || group.height > prevH) {
         expandedIds.push(group.id);
       }
@@ -1776,7 +1817,7 @@ export function resizeCardToFit(
     groups: nextGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
+    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
   };
 }
 
@@ -1784,6 +1825,7 @@ export function tidyVideoArtboard(
   state: CourseCanvasState,
   groupId: string,
   cardLayout: CanvasArtboardCardLayout = DEFAULT_CANVAS_LAYOUT_OPTIONS.cardLayout,
+  isExternalCourse = false,
 ): CourseCanvasState {
   const nextGroups = state.groups.map((g) => ({ ...g }));
   const nextCards = state.cards.map((c) => ({ ...c }));
@@ -1809,7 +1851,7 @@ export function tidyVideoArtboard(
     }
   }
 
-  layoutCardsInArtboard(target, nextCards, cardLayout);
+  layoutCardsInArtboard(target, nextCards, cardLayout, isExternalCourse);
   fitArtboardsToChildren(nextGroups, nextCards);
   if (target.width > prevW || target.height > prevH) {
     resolveArtboardOverlaps([target.id], nextGroups, nextCards, nextStrokes);
@@ -1820,11 +1862,15 @@ export function tidyVideoArtboard(
     groups: nextGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
+    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
   };
 }
 
-export function tidySelectedCards(state: CourseCanvasState, cardIds: string[]): CourseCanvasState {
+export function tidySelectedCards(
+  state: CourseCanvasState,
+  cardIds: string[],
+  isExternalCourse = false,
+): CourseCanvasState {
   if (cardIds.length < 2) return state;
   const idSet = new Set(cardIds);
   const nextGroups = state.groups.map((g) => ({ ...g }));
@@ -1897,7 +1943,7 @@ export function tidySelectedCards(state: CourseCanvasState, cardIds: string[]): 
     ...state,
     groups: nextGroups,
     cards: nextCards,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
+    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
   };
 }
 
@@ -1932,7 +1978,12 @@ function attachCardToOriginVideoGroup(
   const prevH = originGroup.height;
   if (originGroup.layoutMode === "auto") {
     card.groupId = originGroup.id;
-    layoutCardsInArtboard(originGroup, cards, layoutOptions.cardLayout);
+    layoutCardsInArtboard(
+      originGroup,
+      cards,
+      layoutOptions.cardLayout,
+      Boolean(layoutOptions.isExternalCourse),
+    );
   } else {
     card.groupId = null;
     const slot = findFreeSlotInGroup(
@@ -1985,7 +2036,12 @@ export function returnCardToOriginGroup(
     groups: nextGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
+    edges: rebuildAllAutoChronoEdges(
+      nextGroups,
+      nextCards,
+      state.edges,
+      Boolean(layoutOptions.isExternalCourse),
+    ),
   };
 }
 
@@ -2045,7 +2101,12 @@ export function restoreNoteCardToCanvas(
     cards: nextCards,
     strokes: nextStrokes,
     dismissedNoteIds: nextDismissed,
-    edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
+    edges: rebuildAllAutoChronoEdges(
+      nextGroups,
+      nextCards,
+      state.edges,
+      Boolean(layoutOptions.isExternalCourse),
+    ),
   };
 }
 
@@ -2207,7 +2268,12 @@ export function tidyAllCanvasArtboards(
         g.tintIndex = getVideoArtboardTintIndex(g.lessonIdx, lessons, layoutOptions.colorByModule);
       }
     }
-    layoutCardsInArtboard(g, nextCards, layoutOptions.cardLayout);
+    layoutCardsInArtboard(
+      g,
+      nextCards,
+      layoutOptions.cardLayout,
+      Boolean(layoutOptions.isExternalCourse),
+    );
   }
   fitArtboardsToChildren(nextGroups, nextCards);
 
@@ -2371,7 +2437,12 @@ export function tidyAllCanvasArtboards(
     groups: orderedGroups,
     cards: nextCards,
     strokes: nextStrokes,
-    edges: rebuildAllAutoChronoEdges(orderedGroups, nextCards, state.edges),
+    edges: rebuildAllAutoChronoEdges(
+      orderedGroups,
+      nextCards,
+      state.edges,
+      Boolean(layoutOptions.isExternalCourse),
+    ),
   };
 }
 
@@ -2431,8 +2502,9 @@ export function resetCanvasArrangement(
         g.tintIndex = getVideoArtboardTintIndex(g.lessonIdx, lessons, layoutOptions.colorByModule);
         if (lessons[g.lessonIdx]) {
           const lesson = lessons[g.lessonIdx]!;
-          g.title = formatCanvasArtboardTitle(lessons, g.lessonIdx);
-          g.subtitle = lesson.moduleTitle || lesson.duration;
+          const isExternal = Boolean(layoutOptions.isExternalCourse);
+          g.title = formatCanvasArtboardTitle(lessons, g.lessonIdx, isExternal);
+          g.subtitle = isExternal ? undefined : lesson.moduleTitle || lesson.duration;
         }
       }
     }
@@ -3118,6 +3190,7 @@ export function groupSelectionIntoArtboard(
   state: CourseCanvasState,
   cardIds: Iterable<string>,
   title = "New group",
+  isExternalCourse = false,
 ): { nextState: CourseCanvasState; group: CanvasGroup } | null {
   const idSet = new Set(cardIds);
   if (idSet.size === 0) return null;
@@ -3184,7 +3257,7 @@ export function groupSelectionIntoArtboard(
       groups: nextGroups,
       cards: nextCards,
       strokes: nextStrokes,
-      edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges),
+      edges: rebuildAllAutoChronoEdges(nextGroups, nextCards, state.edges, isExternalCourse),
     },
   };
 }

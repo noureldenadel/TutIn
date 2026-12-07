@@ -11,6 +11,7 @@ export interface NoteItem {
   content: string;
   images: string[];
   tags?: string[] | undefined;
+  sourceUrl?: string | undefined;
   isBookmark?: boolean | undefined;
   createdAt: number;
   updatedAt?: number | undefined;
@@ -119,6 +120,10 @@ function mapApiNoteRow(
     tags: Array.isArray(raw["tags"])
       ? raw["tags"].filter((t): t is string => typeof t === "string")
       : undefined,
+    sourceUrl:
+      typeof (raw["sourceUrl"] ?? raw["source_url"]) === "string"
+        ? String(raw["sourceUrl"] ?? raw["source_url"])
+        : undefined,
     isBookmark: Boolean(raw["isBookmark"]),
     createdAt: parseTimestampMillis(raw["createdAt"] ?? raw["created_at"], now),
     updatedAt: parseTimestampMillis(raw["updatedAt"] ?? raw["updated_at"], now),
@@ -182,6 +187,7 @@ export async function createNoteOnServer(courseId: string, note: NoteItem): Prom
       isBookmark: Boolean(withCreatedAt.isBookmark),
       tags: withCreatedAt.tags ?? [],
       images: withCreatedAt.images,
+      ...(withCreatedAt.sourceUrl ? { sourceUrl: withCreatedAt.sourceUrl } : {}),
     }),
   });
 
